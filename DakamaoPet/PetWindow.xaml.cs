@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -16,21 +15,15 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using LinePutScript;
-using VPet_Simulator.Core;
-using static VPet_Simulator.Core.GraphInfo; // GraphType/AnimatType 是 GraphInfo 的嵌套枚举
-using MainDisplay = VPet_Simulator.Core.Main;
 
 namespace DakamaoPet
 {
     /// <summary>
-    /// 极简桌宠宿主：透明窗口 + VPet 动画引擎。
+    /// 极简桌宠宿主：透明窗口 + 清单驱动的动画播放器。
     /// 只负责"序列帧动画播放 / 拖拽 / 摸头摸身 / 松手重力下落"，不含养成、投喂、工作等游戏系统。
     /// </summary>
-    public partial class PetWindow : Window, IController
+    public partial class PetWindow : Window
     {
-        public GameCore Core;
-        private MainDisplay? _main;
         private bool _petReady;
 
         // Fall motion is tied to the desktop floor; impact art starts on collision.
@@ -52,10 +45,9 @@ namespace DakamaoPet
         private int _fallSequence;
         private readonly Stopwatch _fallClock = new Stopwatch();
         private DispatcherTimer? _fallTimer;
-        private readonly Dictionary<string, List<PNGAnimation>> _previewActions = new();
+        private readonly Dictionary<string, List<PetAnimation>> _previewActions = new();
         private bool _actionRingReady;
-        private DispatcherTimer? _previewTimer;
-        private System.Collections.Generic.List<PNGAnimation>? _previewSequence;
+        private List<PetAnimation>? _previewSequence;
         private int _previewIndex;
         private int _previewGeneration;
         private Action? _pendingAction;
@@ -71,7 +63,6 @@ namespace DakamaoPet
         private Point _lastHeadTouchPoint;
         private Rect _frontTouchBounds;
         private double _frontTouchSplit;
-        private static readonly JsonDocument AnimationTiming = LoadAnimationTiming();
 
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeRect
@@ -115,16 +106,10 @@ namespace DakamaoPet
             LoadPetSize();
             InitializeDesktopSettings();
             InitializePositionTracking();
-            Core = new GameCore
-            {
-                Controller = this,
-                Save = new GameSave("大卡猫")
-            };
             Loaded += PetWindow_Loaded;
             ContentRendered += (_, _) =>
             {
                 RestorePosition();
-                InitializeTray();
                 App.WriteLog("READY window=" + ActualWidth + "x" + ActualHeight
                     + " left=" + Left.ToString("F0") + " top=" + Top.ToString("F0"));
             };
@@ -136,7 +121,7 @@ namespace DakamaoPet
                 CancelWalk();
                 CancelFall();
                 _swayTimer?.Stop();
-                _previewTimer?.Stop();
+                StopIdleEvents();
                 StopFluidPlayback();
                 CloseDesktopSettings();
             };
@@ -171,7 +156,7 @@ namespace DakamaoPet
                         TouchSleepingHead();
                     return;
                 }
-                if (_main != null && TryGetFrontTouch(head, out var touchHead))
+                if (TryGetFrontTouch(head, out var touchHead))
                 {
                     e.Handled = true;
                     PlayTouch(touchHead, head);
@@ -181,7 +166,6 @@ namespace DakamaoPet
             PreviewMouseRightButtonDown += (_, e) => e.Handled = true;
             PreviewMouseRightButtonUp += (_, e) =>
             {
-                // The core's default toolbar contains game systems this pet does not use.
                 e.Handled = true;
                 ShowPanel();
             };
@@ -189,117 +173,33 @@ namespace DakamaoPet
 
         private async void PetWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            // 发布包只带唯一内容；这里在后台还原成引擎可直接读取的目录树。
-            var modDir = new DirectoryInfo(await Task.Run(() => AssetStore.Prepare(AppContext.BaseDirectory)));
-            if (!File.Exists(Path.Combine(modDir.FullName, "info.lps")))
-                throw new FileNotFoundException("没有找到角色素材，请重新打开完整的大卡猫程序。");
-            var petInfo = new LpsDocument(File.ReadAllText(Path.Combine(modDir.FullName, "info.lps")));
-            var petLoader = new PetLoader(petInfo, modDir);
-            ConfigureTouchSplit(Path.Combine(modDir.FullName, "pet", "dakamao",
-                "default", "breathe_b", "frame_01.png"));
-
-            GraphCore.CachePath = Path.Combine(App.DataDirectory, "cache",
-                AssetStore.GetCacheKey(Path.Combine(modDir.FullName, "pet")));
-
-            // Match the rebuilt source tiles so the engine does not resample
-            // them while assembling its atlas. Layout remains 500 logical units.
-            Core.Graph = petLoader.Graph(512, Dispatcher);
-
-            // Main 是 VPet 的核心显示控件：自带鼠标摸头/摸身、拖拽等事件处理
-            _main = new MainDisplay(Core) { Width = 500, Height = 500 };
-            InitializeFluidPlayback(modDir.FullName);
-            _main.GraphDisplayHandler += graph =>
-            {
-                Dispatcher.BeginInvoke(() => DisplayAutomaticSmooth(graph), DispatcherPriority.Render);
-                if ((graph.Type == GraphType.Touch_Head || graph.Type == GraphType.Touch_Body) &&
-                    graph.Animat == AnimatType.A_Start)
-                {
-                    App.WriteLog("TOUCH " + graph.Name);
-                    Dispatcher.BeginInvoke(PlayGhostHand, DispatcherPriority.Render);
-                }
-            };
-            _main.Load_0_BaseConsole();
-            // Keep head and body touch areas; dragging is owned by the visible handle.
-            Core.TouchEvent.Add(new TouchArea(Core.Graph.GraphConfig.TouchHeadLocate,
-                Core.Graph.GraphConfig.TouchHeadSize, () =>
-                {
-                    if (_sleepAction != null) TouchSleepingHead();
-                    else PlayTouchAtCursor();
-                    return true;
-                }));
-            Core.TouchEvent.Add(new TouchArea(Core.Graph.GraphConfig.TouchBodyLocate,
-                Core.Graph.GraphConfig.TouchBodySize, () =>
-                {
-                    if (_sleepAction == null) PlayTouchAtCursor();
-                    return true;
-                }));
-            await _main.Load_2_WaitGraph();
-            foreach (var element in Core.Graph.CommUIElements.Values)
-                RenderOptions.SetBitmapScalingMode(element, BitmapScalingMode.HighQuality);
-            // VPet interprets the last filename number as milliseconds. The art
-            // workflow uses frame_01.png for ordering, so use the shared timing
-            // manifest instead of the filename for playback speed.
-            foreach (var animation in Core.Graph.GraphsList.Values.SelectMany(x => x.Values).SelectMany(x => x).OfType<PNGAnimation>())
-            {
-                var duration = FrameDuration(animation.GraphInfo.Name,
-                    animation.GraphInfo.Type.ToString().ToLowerInvariant(), animation.GraphInfo.Animat.ToString());
-                // The upstream atlas contains N tiles but reports N+1 widths.
-                // Correct it so every 500-unit offset lands on exactly one tile.
-                animation.Width = 500 * animation.Animations.Count;
-                var frameIndex = 0;
-                var folder = AnimationTiming.RootElement.GetProperty("frame_ms").TryGetProperty(animation.GraphInfo.Name + "/" + animation.GraphInfo.Animat, out var customTimes)
-                    ? customTimes : default;
-                var timedFrames = folder.ValueKind == JsonValueKind.Array ? folder.GetArrayLength() : 0;
-                foreach (var frame in animation.Animations)
-                {
-                    // 配置被改短时退回整段时长，避免索引越界导致启动失败。
-                    frame.Time = frameIndex < timedFrames ? folder[frameIndex].GetInt32() : duration;
-                    frameIndex++;
-                }
-            }
-            if (Core.Graph.FindGraph(Core.Graph.FindName(GraphType.Default), AnimatType.Single, Core.Save.Mode) == null)
-                throw new InvalidDataException("缺少待机动画定义，请检查角色包中的 info.lps。");
-            _main.Load_3_BindingTimer();
-            _main.Load_4_Start();
-            BuildActionRing();
-            App.WriteLog("RENDER source=512 cache=512 scaling=HighQuality atlas=exact_tiles blink_ms=10 touch_ms=45");
-            App.WriteLog("ASSETS loaded=" + Directory.GetFiles(modDir.FullName, "frame_*.png", SearchOption.AllDirectories).Length);
+            Loaded -= PetWindow_Loaded;
+            var clock = Stopwatch.StartNew();
+            var modRoot = await Task.Run(() => AssetStore.Prepare(AppContext.BaseDirectory));
+            InitializeFluidPlayback(modRoot);
+            var idle = _fluidSequences["default_breathe/Single"];
+            var (frames, _) = ResolveSequenceAssets("default_breathe/Single", idle);
+            var first = await Task.Run(() => DecodeFrame(frames[0]));
+            ConfigureTouchSplit(first);
+            CacheDecodedFrame("default_breathe/Single", AcquireFrameCache("default_breathe/Single", idle.Count, false), 0, first);
             _petReady = true;
+            PresentFirstFrame(first);
+            DisplayNormal();
+            StartIdleEvents();
+            App.WriteLog($"ASSETS loaded={_fluidSequences.Values.Sum(sequence => sequence.Count)} elapsed_ms={clock.ElapsedMilliseconds}");
         }
 
-        private static JsonDocument LoadAnimationTiming()
+        private void ConfigureTouchSplit(BitmapSource source)
         {
-            using var stream = typeof(PetWindow).Assembly.GetManifestResourceStream("DakamaoPet.animation_timing.json")
-                ?? throw new InvalidDataException("缺少动画时长配置。");
-            return JsonDocument.Parse(stream);
-        }
-
-        private static int FrameDuration(string name, string graphType, string phase)
-        {
-            var config = AnimationTiming.RootElement;
-            if (config.TryGetProperty("phase_ms", out var phases) &&
-                phases.TryGetProperty(name, out var actionPhases) && actionPhases.TryGetProperty(phase, out var phaseTime))
-                return phaseTime.GetInt32();
-            if (config.GetProperty("name_ms").TryGetProperty(name, out var named))
-                return named.GetInt32();
-            if (config.GetProperty("graph_type_ms").TryGetProperty(graphType, out var category))
-                return category.GetInt32();
-            return config.GetProperty("default_ms").GetInt32();
-        }
-
-        private void ConfigureTouchSplit(string path)
-        {
-            var source = BitmapFrame.Create(new Uri(path), BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-            var bitmap = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
-            var stride = bitmap.PixelWidth * 4;
-            var pixels = new byte[stride * bitmap.PixelHeight];
-            bitmap.CopyPixels(pixels, stride, 0);
-            var left = bitmap.PixelWidth;
-            var top = bitmap.PixelHeight;
+            var stride = source.PixelWidth * 4;
+            var pixels = new byte[stride * source.PixelHeight];
+            source.CopyPixels(pixels, stride, 0);
+            var left = source.PixelWidth;
+            var top = source.PixelHeight;
             var right = 0;
             var bottom = 0;
-            for (var y = 0; y < bitmap.PixelHeight; y++)
-                for (var x = 0; x < bitmap.PixelWidth; x++)
+            for (var y = 0; y < source.PixelHeight; y++)
+                for (var x = 0; x < source.PixelWidth; x++)
                     if (pixels[y * stride + x * 4 + 3] >= 128)
                     {
                         left = Math.Min(left, x);
@@ -307,10 +207,10 @@ namespace DakamaoPet
                         right = Math.Max(right, x + 1);
                         bottom = Math.Max(bottom, y + 1);
                     }
-            _frontTouchBounds = new Rect((double)left / bitmap.PixelWidth,
-                (double)top / bitmap.PixelHeight, (double)(right - left) / bitmap.PixelWidth,
-                (double)(bottom - top) / bitmap.PixelHeight);
-            _frontTouchSplit = (top + bottom) / (2.0 * bitmap.PixelHeight);
+            _frontTouchBounds = new Rect((double)left / source.PixelWidth,
+                (double)top / source.PixelHeight, (double)(right - left) / source.PixelWidth,
+                (double)(bottom - top) / source.PixelHeight);
+            _frontTouchSplit = (top + bottom) / (2.0 * source.PixelHeight);
             App.WriteLog($"TOUCH_SPLIT top={_frontTouchBounds.Top:F4} middle={_frontTouchSplit:F4} bottom={_frontTouchBounds.Bottom:F4}");
         }
 
@@ -475,7 +375,7 @@ namespace DakamaoPet
 
         private void StartFall()
         {
-            if (_main == null)
+            if (!_petReady)
                 return;
             CancelFall();
             var sequence = ++_fallSequence;
@@ -569,26 +469,6 @@ namespace DakamaoPet
             return new Rect(topLeft, bottomRight);
         }
 
-        // ---------- IController：VPet 通过它移动窗口、判断屏幕边界 ----------
-
-        public void MoveWindows(double X, double Y)
-        {
-            Left += X * ZoomRatio;
-            Top += Y * ZoomRatio;
-        }
-
-        public double GetWindowsDistanceLeft() => Left;
-
-        public double GetWindowsDistanceUp() => Top;
-
-        public double GetWindowsDistanceRight() => GetDesktopWorkArea().Right - (Left + ActualWidth);
-
-        public double GetWindowsDistanceDown() => GetDesktopWorkArea().Bottom - (Top + ActualHeight);
-
-        public double ZoomRatio => ActualWidth / 500.0;
-
-        public int PressLength => 600;
-
         public void ShowPanel()
         {
             if (ActionRing.IsOpen)
@@ -621,19 +501,9 @@ namespace DakamaoPet
 
         private void BuildActionRing()
         {
-            if (_actionRingReady || _main == null)
+            if (_actionRingReady || !_petReady)
                 return;
 
-            var animations = Core.Graph.GraphsList.Values
-                .SelectMany(group => group.Values)
-                .SelectMany(group => group)
-                .OfType<PNGAnimation>()
-                .DistinctBy(animation => (animation.GraphInfo.Type,
-                                          animation.GraphInfo.Name,
-                                          animation.GraphInfo.Animat))
-                .ToList();
-            foreach (var action in animations.GroupBy(item => item.GraphInfo.Name))
-                _previewActions[action.Key] = action.OrderBy(item => item.GraphInfo.Animat).ToList();
             RingCenterButton.Click += (_, _) =>
             {
                 ActionRing.IsOpen = false;
@@ -655,7 +525,7 @@ namespace DakamaoPet
             ActionRing.Opened += (_, _) => Dispatcher.BeginInvoke(
                 new Action(() => RingCenterButton.Focus()), DispatcherPriority.Input);
             _actionRingReady = true;
-            App.WriteLog($"MENU actions=6 registered={animations.Count}");
+            App.WriteLog($"MENU actions=6 registered={_fluidSequences.Count}");
         }
 
         private void RenderRingActions()
@@ -759,7 +629,7 @@ namespace DakamaoPet
             {
                 RequestSmoothAction(() =>
                 {
-                    if (stages[0].GraphInfo.Type == GraphType.Touch_Body)
+                    if (stages[0].IsBodyTouch)
                         _lastHeadTouchPoint = new Point(ActualWidth / 2, ActualHeight * 0.82);
                     PlayPreviewSequence(stages);
                 });
@@ -809,18 +679,18 @@ namespace DakamaoPet
             else
             {
                 DisplayNormal();
-                _main?.EventTimer.Start();
+                StartIdleEvents();
             }
         }
 
-        private void PlayPreviewSequence(System.Collections.Generic.IEnumerable<PNGAnimation> animations)
+        private void PlayPreviewSequence(IEnumerable<PetAnimation> animations)
         {
-            if (_main == null)
+            if (!_petReady)
                 return;
             StopPreview(false);
             CancelSleep(false);
             CancelFall();
-            _main.EventTimer.Stop();
+            StopIdleEvents();
             _previewSequence = animations.ToList();
             _previewIndex = 0;
             PlayNextPreviewStage();
@@ -828,7 +698,7 @@ namespace DakamaoPet
 
         private void PlayNextPreviewStage()
         {
-            if (_main == null || _previewSequence == null)
+            if (!_petReady || _previewSequence == null)
                 return;
             if (_previewIndex >= _previewSequence.Count)
             {
@@ -836,11 +706,10 @@ namespace DakamaoPet
                 return;
             }
             var animation = _previewSequence[_previewIndex++];
-            var duration = Math.Max(1, animation.Animations.Sum(frame => frame.Time));
+            var duration = Math.Max(1, animation.DurationMs);
             var generation = _previewGeneration;
             var stageIndex = _previewIndex;
-            var graph = animation.GraphInfo;
-            App.WriteLog($"PREVIEW {graph.Name}/{graph.Animat} frames={animation.Animations.Count} duration={duration} loop={animation.IsLoop}");
+            App.WriteLog($"PREVIEW {animation.Name}/{animation.Phase} frames={animation.Count} duration={duration} loop={animation.IsLoop}");
             void Advance()
             {
                 Dispatcher.BeginInvoke(() =>
@@ -848,47 +717,32 @@ namespace DakamaoPet
                     if (_previewGeneration == generation && _previewSequence != null &&
                         _previewIndex == stageIndex)
                     {
-                        App.WriteLog($"PREVIEW_END {graph.Name}/{graph.Animat}");
+                        App.WriteLog($"PREVIEW_END {animation.Name}/{animation.Phase}");
                         PlayNextPreviewStage();
                     }
                 }, DispatcherPriority.Render);
             }
-            DisplayAnimation(animation, animation.IsLoop ? null : Advance);
-            if (animation.IsLoop)
-            {
-                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(duration) };
-                timer.Tick += (_, _) =>
-                {
-                    if (_previewTimer != timer)
-                        return;
-                    timer.Stop();
-                    _previewTimer = null;
-                    Advance();
-                };
-                _previewTimer = timer;
-                timer.Start();
-            }
+            // One preview cycle uses the same clock as the visible frames.
+            DisplayAnimation(animation, Advance);
         }
 
         private void StopPreview(bool returnToNormal = true)
         {
             StopFluidPlayback();
-            _previewTimer?.Stop();
-            _previewTimer = null;
             _previewSequence = null;
             _previewIndex = 0;
             _previewGeneration++;
             _pendingAction = null;
             if (returnToNormal)
             {
-                _main?.EventTimer.Start();
+                StartIdleEvents();
                 DisplayNormal();
             }
         }
 
         private void StartSleep()
         {
-            if (_main == null)
+            if (!_petReady)
                 return;
             if (_sleepAction != null)
             {
@@ -903,7 +757,7 @@ namespace DakamaoPet
             _sleepGeneration++;
             // Sleep is held until another action is chosen; random idle events
             // must not replace its pose or interrupt a head response.
-            _main.EventTimer.Stop();
+            StopIdleEvents();
             void Ready()
             {
                 _sleepReady = true;
@@ -977,7 +831,7 @@ namespace DakamaoPet
 
         private void WakeSleep(Action? after = null)
         {
-            if (_sleepAction == null || _main == null)
+            if (_sleepAction == null || !_petReady)
             {
                 after?.Invoke();
                 return;
@@ -1008,7 +862,7 @@ namespace DakamaoPet
                 if (next == null)
                 {
                     DisplayNormal();
-                    _main.EventTimer.Start();
+                    StartIdleEvents();
                 }
                 else
                     next();
@@ -1028,7 +882,7 @@ namespace DakamaoPet
             _sleepAction = null;
             _sleepReady = false;
             _sleepResponding = false;
-            if (resumeIdle) _main?.EventTimer.Start();
+            if (resumeIdle) StartIdleEvents();
             _sleepWakeRequested = false;
             _sleepSwitchRequested = false;
             _sleepWaking = false;
@@ -1037,11 +891,11 @@ namespace DakamaoPet
 
         private void DisplaySleepStage(string name, AnimatType stage, Action? after = null)
         {
-            if (_main == null || !_previewActions.TryGetValue(name, out var animations))
+            if (!_petReady || !_previewActions.TryGetValue(name, out var animations))
                 throw new InvalidDataException("缺少睡眠动画：" + name);
-            var animation = animations.First(item => item.GraphInfo.Animat == stage);
+            var animation = animations.First(item => item.Phase == stage);
             var generation = _sleepGeneration;
-            App.WriteLog($"SLEEP {name}/{stage} frames={animation.Animations.Count}");
+            App.WriteLog($"SLEEP {name}/{stage} frames={animation.Count}");
             DisplayAnimation(animation, after == null ? null : () =>
                 Dispatcher.BeginInvoke(() =>
                 {
@@ -1050,17 +904,5 @@ namespace DakamaoPet
                 }, DispatcherPriority.Render));
         }
 
-        public bool CheckPosition() => false;
-
-        public void ResetPosition()
-        {
-        }
-
-        public bool EnableFunction => false; // 关闭数值/养成逻辑，纯展示交互
-
-        public int InteractionCycle => 60;
-
-        // 注意：接口成员拼写就是 RePostionActive（官方包里的笔误），照抄才能实现接口
-        public bool RePostionActive { get; set; }
     }
 }

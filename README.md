@@ -2,7 +2,7 @@
 
 一只住在 Windows 桌面底部的猫。透明置顶窗口、可拖拽、摸头与摸身体互动、桌面散步、睡觉与翻身，全部由逐帧动画驱动。
 
-宿主为 .NET 8 WPF，动画引擎使用 [VPet-Simulator.Core](https://github.com/LorisYounger/VPet) 1.1.0.66（Apache-2.0）。
+当前源码使用 .NET 10 WPF。原生 WPF 命中区、待机调度和清单驱动的播放器负责桌宠交互。
 
 ![预览](picture/Screenshot%202026-09-29%20103116.jpg)
 
@@ -11,7 +11,7 @@
 - **拖拽与落地**：抓头顶图标拖动，松手后落到当前显示器工作区底部；提起时随鼠标反向晃动，越快幅度越大，停止后平滑回正。
 - **触摸互动**：上半部分触发摸头，下半部分触发摸身体；点击位置出现白色手影。摸头带耳朵弹动与闭眼，摸身体为放松表情。
 - **圆环菜单**：右键打开紧凑环形菜单，包含散步、摸头、摸身体、哈欠、睡觉、眨眼、大小、设定、声明、回到主屏与退出。
-- **散步**：带着窗口沿桌面底部移动，同方向继续行走，接近边界才转身；菜单打开时停止位移。
+- **散步**：窗口随迈步沿桌面底部移动，接近边界时收短步幅，收爪后转身；打开菜单时暂停步态和位移。
 - **睡觉**：可在蜷卧与四脚朝天之间切换，切换过程有完整翻身动画；睡觉时摸头会抬头回应后回到睡姿。
 - **大小与置顶**：滑块连续缩放，另有 60% / 100% / 160% / 200% / 300% 预设；基准窗口 320×320。可开启强制置顶，置顶时可让桌宠对鼠标完全透明，图标下方出现独立解锁按钮。
 - **位置记忆与托盘**：记住上次位置，显示器拔插后会夹紧到最近的可用工作区；`%LOCALAPPDATA%\DakamaoPet\position.json`。托盘图标提供“显示 / 回到主屏”、置顶开关、设定、声明与退出。
@@ -28,12 +28,12 @@
 | `DakamaoPet/PetWindow.Settings.cs` | 置顶、原生点击穿透、解锁按钮、设定与声明页面 |
 | `DakamaoPet/PetWindow.Position.cs` | 位置持久化、多显示器夹紧与回到主屏 |
 | `DakamaoPet/PetWindow.Tray.cs` | 托盘图标与快捷菜单 |
-| `DakamaoPet/AssetStore.cs` | 发布素材还原（硬链接优先）及素材哈希缓存 |
+| `DakamaoPet/AssetStore.cs` | 按偏移读取素材包，并支持旧布局和开发目录 |
 | `DakamaoPet/PetWindow.xaml` | 透明窗口、拖拽图标、圆环菜单、大小面板、手影 |
 | `DakamaoPet/PetMod/pet/dakamao/info.lps` | 动画注册及阶段映射 |
 | `DakamaoPet/PetMod/fluid/manifest.json` | 55 段统一渲染序列的路径、帧间隔与时长 |
-| `tools/animation_timing.json` | 默认及逐帧播放时长，嵌入宿主并用于 MP4 导出 |
-| `tools/build_dedup_assets.py` | 发布前去重：唯一内容 + `layout.json` |
+| `tools/animation_timing.json` | 构建播放清单和导出 MP4 的逐帧时长来源 |
+| `tools/build_dedup_assets.py` | 准备只含实际播放帧的 `PetMod.pak`，支持 PNG 和 WebP |
 | `tools/publish.ps1` | 一键校验、去重、单文件发布、SHA256 报告与标签 |
 | `tools/qa` | 校验报告（JSON）与检查产物 |
 | `LICENSE`、`THIRD-PARTY-NOTICES.md` | 项目许可与第三方/形象授权声明 |
@@ -42,15 +42,11 @@
 
 ## 下载与运行
 
-从 [Releases v0.3.0](https://github.com/heart06215/dakamao-pet/releases/tag/v0.3.0) 下载 [`DakamaoPet-0.3.0-win-x64.exe`](https://github.com/heart06215/dakamao-pet/releases/download/v0.3.0/DakamaoPet-0.3.0-win-x64.exe)（即 `大卡猫.exe`，549 MB），双击即可运行。单文件自包含：.NET 8 运行时与全部动画素材都打包在 exe 内部，不需要安装任何环境。
-
-SHA256：`B818CC085BD8ED43BA370E26B75D0032284185F5082FDDAF02ADE33728806A00`
-
-首次启动会把去重素材还原到 `%LOCALAPPDATA%\DakamaoPet\assets\<版本>`（唯一内容约 504 MB，同一磁盘上使用硬链接，不额外占用等量空间）；之后启动直接复用。
+可从 [GitHub Releases](https://github.com/heart06215/dakamao-pet/releases) 下载已发布的 Windows x64 便携版。若要使用当前源码中的启动与落地动画优化，请按下文构建或打包。单文件打包会包含 .NET 运行时和动画素材，双击即可运行。
 
 ## 构建
 
-需要 .NET 8 SDK：
+需要 .NET 10 SDK：
 
 ```powershell
 dotnet build DakamaoPet/DakamaoPet.csproj -c Release
@@ -63,19 +59,13 @@ dotnet run --project DakamaoPet/DakamaoPet.csproj -c Release
 powershell -ExecutionPolicy Bypass -File tools/publish.ps1 -Validate -Tag
 ```
 
-发布脚本会：
-
-1. 检查程序未在运行，读取 `csproj` 版本号；
-2. 可选执行 `validate_picture_style.py` 与 `validate_smooth_playback.py`；
-3. 运行 `build_dedup_assets.py`，按内容去重（5498 个文件 → 3026 个唯一 blob，约节省 45%）；
-4. 以 `DedupAssetsPath` 单文件发布，写入 `release/DakamaoPet-<版本>-win-x64.exe` 与根目录 `大卡猫.exe`；
-5. 计算 SHA256，写入 `tools/qa/publish-<版本>.json` 和 `release/RELEASE-<版本>.md`，并打印 README 片段。
+发布脚本默认输出带无损 WebP 素材的 Windows x64 单文件。`-Validate` 会执行画风、播放时序及动作连续性校验。`-Folder` 输出免宿主解包的绿色 ZIP。`-WebP quality95` 逐像素保留透明度，入睡、摸身体结束和打呼噜结束三段保留无损色彩，避免编码引入亮度跳变。
 
 ## 动画素材
 
 本仓库包含**完整的动画帧与源素材**（`DakamaoPet/PetMod` 的 5498 个文件、`tools` 下的关键帧与序列源，合计约 1.3 GB），克隆后无需额外下载即可直接构建运行。
 
-发布包不会重复打包相同帧：`tools/build_dedup_assets.py` 把 923 MB 的 PetMod 压成 504 MB 唯一内容，exe 由约 954 MB 降到 549 MB；帧像素与 QA 校验结果保持不变。
+发布包只收集播放清单引用的帧，并按内容去重。旧版 PNG 图集留在作者工作目录供生成和校验使用。
 
 如需从关键帧重新生成播放帧（Python 依赖见 `tools/animation_requirements.txt`，`tools/setup_env.ps1` 会创建 `.venv-animation` 并安装依赖）：
 
@@ -83,8 +73,11 @@ powershell -ExecutionPolicy Bypass -File tools/publish.ps1 -Validate -Tag
 .\.venv-animation\Scripts\python.exe tools/head_palette.py
 .\.venv-animation\Scripts\python.exe tools/build_fluid_frames.py
 .\.venv-animation\Scripts\python.exe tools/build_smooth_playback.py
+.\.venv-animation\Scripts\python.exe tools/deflicker_sequences.py
 .\.venv-animation\Scripts\python.exe tools/validate_picture_style.py
 .\.venv-animation\Scripts\python.exe tools/validate_smooth_playback.py
+.\.venv-animation\Scripts\python.exe tools/validate_motion_continuity.py --strict
+.\.venv-animation\Scripts\python.exe tools/validate_roll_motion.py --strict
 .\.venv-animation\Scripts\python.exe tools/export_animation_previews.py
 ```
 

@@ -9,12 +9,15 @@ import cv2
 import numpy as np
 from PIL import Image,ImageDraw
 from prepare_sleep_roll_v26 import build_keys
-from sleep_roll_whole_body import bounded_motion,render
-from stabilize_sleep_roll import stabilize
+from sleep_roll_contours import redraw_roll_contours
+from sleep_roll_whole_body import bounded_motion,render,repair_early_rear
+from sleep_roll_landmarks import controls,monotone_track
+from stabilize_sleep_roll import anchor,shake,stabilize,stabilize_head_turn,stabilize_roll_acceleration
 
 ROOT=Path(__file__).resolve().parents[1]
 FLUID=ROOT/'DakamaoPet/PetMod/fluid'
 SOURCE=ROOT/'tools/sequence_sources/sleep_roll_v26'
+SKIPPED_POSES = (16, 25, 30)
 
 def build():
     cv2.setNumThreads(1)
@@ -28,17 +31,43 @@ def build():
         amount=float(np.mean(np.linalg.norm(f,axis=2)[visible]))
         weights.append(8+4*min(amount,18))
     phases=np.concatenate(([0],np.cumsum(weights)/sum(weights)))
-    total=4400;cadence=8;frames=[]
-    for i,timestamp in enumerate(range(0,total+1,cadence)):
-        u=timestamp/total;progress=.5-.5*np.cos(np.pi*u)
-        position=float(np.interp(progress,phases,np.arange(len(keys))))
-        pair=min(len(keys)-2,int(position));t=position-pair
-        frames.append(render(keys[pair],keys[pair+1],t))
-        if i%100==0:print(f'Whole-body sequence {i+1}/551, pose {pair}->{pair+1}',flush=True)
+    # These three drawings interrupt the roll with a clipped tail or a
+    # one-frame change in head height. Keep their original time available to
+    # the neighbouring drawings, so the roll and sleep seams keep their pace.
+    retained=[index for index in range(len(keys)) if index not in SKIPPED_POSES]
+    retained_phases=phases[retained]
+    total=4400;cadence=8;frames=[];positions=[]
+    progress=.5-.5*np.cos(np.pi*np.arange(0,total+1,cadence)/total)
+    samples=monotone_track(retained_phases,np.arange(len(retained)),progress)
+    key_bytes=[key.tobytes() for key in keys]
+    landmark_poses={}
+    for first,second in zip(retained,retained[1:]):
+        control=controls(key_bytes[first],key_bytes[second])
+        if control is not None:
+            landmark_poses[first],landmark_poses[second]=control[:2]
+    for i,position in enumerate(map(float,samples)):
+        pair=min(len(retained)-2,int(position));t=position-pair
+        first,second=retained[pair:pair+2]
+        positions.append(first+(second-first)*t)
+        target=None
+        if first in landmark_poses and second in landmark_poses and controls(key_bytes[first],key_bytes[second]) is not None:
+            start=pair-1 if pair>0 and retained[pair-1] in landmark_poses else pair
+            end=pair+3 if pair+2<len(retained) and retained[pair+2] in landmark_poses else pair+2
+            neighbours=retained[start:end]
+            target=monotone_track(phases[neighbours], [landmark_poses[n] for n in neighbours], progress[i]).astype(np.float32)
+        frames.append(render(keys[first],keys[second],t,landmark_target=target,match_palette=True))
+        if i%100==0:print(f'Whole-body sequence {i+1}/551, pose {first}->{second}',flush=True)
     frames[0]=keys[0];frames[-1]=keys[-1]
     report=stabilize(frames)
+    updated=repair_early_rear(frames,keys,positions)
+    report['head_turn_max_shift_pixels']=stabilize_head_turn(frames,cadence)
+    stabilize_roll_acceleration(frames,cadence)
+    stabilize_roll_acceleration(frames,cadence,limit_curvature=True)
+    redraw_roll_contours(frames)
+    report['early_rear_repair_frames']=[updated[0],updated[-1]]
+    report['skipped_pose_indices']=list(SKIPPED_POSES)
+    report['anchor_acceleration_rms_after']=shake(np.asarray([anchor(im) for im in frames]))
     report.update({'revision':'v26_whole_body','key_count':len(keys),'duration_ms':total})
-    (ROOT/'tools/qa/roll-stabilization-v26.json').write_text(json.dumps(report,indent=2)+'\n')
     manifest=json.loads((FLUID/'manifest.json').read_text(encoding='utf-8'))
     for name,folder,sequence in [('sleep_roll_to_belly/Single','sleep/flip_to_belly_single',frames),
                                   ('sleep_roll_to_curled/Single','sleep/flip_to_curled_single',frames[::-1])]:
@@ -49,6 +78,11 @@ def build():
         for frame in staging.glob('frame_*.png'):frame.replace(destination/frame.name)
         staging.rmdir()
         manifest[name]={'path':folder,'count':len(sequence),'frame_ms':cadence,'duration_ms':total}
+    from validate_roll_motion import measure_local_contours, measure_roll
+    forward_folder=FLUID/manifest['sleep_roll_to_belly/Single']['path']
+    report['motion_continuity']=measure_roll(forward_folder)
+    report['local_contours']=measure_local_contours(forward_folder)
+    (ROOT/'tools/qa/roll-stabilization-v26.json').write_text(json.dumps(report,indent=2)+'\n')
     atlas=[frames[round(i*(len(frames)-1)/96)] for i in range(97)]
     timing_path=ROOT/'tools/animation_timing.json'
     timing=json.loads(timing_path.read_text(encoding='utf-8'))
@@ -62,6 +96,7 @@ def build():
     provenance={'revision':'v26_whole_body','key_count':len(keys),'source':'tools/sequence_sources/sleep_roll_v26',
         'whole_body_source_hashes':[hashlib.sha256(im.tobytes()).hexdigest() for im in keys],
         'stabilization_report':'tools/qa/roll-stabilization-v26.json',
+        'local_contour_pass':'registered_2d',
         'far_hind_leg_hidden_keys':[9,10,11],'rejected_sheet_cells':{'hip':[4]},
         'legacy_fallback_count':97,'duration_ms':total}
     (FLUID/'sleep-roll-source.json').write_text(json.dumps(provenance,indent=2)+'\n')

@@ -11,7 +11,7 @@
 - 该授权来自上游形象作者，不包含《鸣潮》及其角色、商标、素材等由原权利人享有的权利。本项目不宣称获得《鸣潮》权利人的授权或再许可。
 - 上游作者的授权不自动等同于 CC 再许可：本项目对角色派生素材的分发以作者授权范围为限，新增源码的 CC BY-NC-SA 4.0 标记不得解释为对整个角色形象的重新授权。
 
-## 第三方软件组件
+## 第三方软件组件（含历史发行版）
 
 | 组件 | 版本 | 许可 | 项目地址 |
 | --- | --- | --- | --- |
@@ -22,13 +22,14 @@
 | Panuon.WPF.UI | 1.2.4.10 | Apache-2.0 | <https://github.com/Panuon/Panuon.WPF.UI> |
 | SkiaSharp（含 Win32 原生资产） | 3.116.1 | MIT | <https://github.com/mono/SkiaSharp> |
 | .NET 8 / WPF 运行时 | 8.0 | MIT | <https://github.com/dotnet/runtime> |
+| .NET 10 / WPF 运行时 | 10.0 | MIT | <https://github.com/dotnet/runtime> |
 
 许可全文：
 
 - Apache-2.0：<https://www.apache.org/licenses/LICENSE-2.0>
 - MIT：<https://opensource.org/license/mit>
 
-`VPet-Simulator.Core` 及其依赖保留各自原许可；本项目的 CC BY-NC-SA 4.0 不改变这些组件的许可条款。
+历史发行版中的 `VPet-Simulator.Core` 及其依赖保留各自原许可；本项目的 CC BY-NC-SA 4.0 不改变这些组件的许可条款。
 发布二进制中的 .NET 运行时受 Microsoft 的可再分发条款约束。
 
 ## 生成素材说明

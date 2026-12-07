@@ -1,175 +1,204 @@
 // SPDX-License-Identifier: CC-BY-NC-SA-4.0
 // 新增贡献的许可范围见《项目开发文档》与 THIRD-PARTY-NOTICES.md。
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace DakamaoPet;
 
-/// <summary>
-/// 发布包中的 PetMod 以“唯一内容 + 布局表”存放；首次启动时在用户目录
-/// 还原成正常目录树。优先使用硬链接，跨卷时退回复制。开发构建没有
-/// layout.json，会直接使用原始 PetMod 目录。
-/// </summary>
+/// <summary>Reads published archives, legacy virtual layouts and development frames.</summary>
 internal static class AssetStore
 {
-    private sealed class AssetCacheEntry
+    private readonly record struct PakEntry(long Offset, int Length);
+
+    private sealed class PakSliceStream : Stream
     {
-        public string Signature { get; set; } = "";
-        public string Hash { get; set; } = "";
+        private readonly SafeFileHandle _handle;
+        private readonly long _baseOffset;
+        private readonly int _length;
+        private long _position;
+
+        public PakSliceStream(SafeFileHandle handle, long baseOffset, int length)
+        {
+            _handle = handle;
+            _baseOffset = baseOffset;
+            _length = length;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _length;
+        public override long Position
+        {
+            get => _position;
+            set => Seek(value, SeekOrigin.Begin);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (buffer.IsEmpty || _position >= _length) return 0;
+            var toRead = (int)Math.Min(buffer.Length, _length - _position);
+            var read = RandomAccess.Read(_handle, buffer[..toRead], _baseOffset + _position);
+            _position += read;
+            return read;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            var next = origin switch
+            {
+                SeekOrigin.Begin => offset,
+                SeekOrigin.Current => _position + offset,
+                SeekOrigin.End => _length + offset,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin))
+            };
+            if (next < 0) throw new IOException("Seek before beginning of entry");
+            _position = next;
+            return _position;
+        }
+
+        public override void Flush() { }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CreateHardLinkW(string newFileName, string existingFileName, IntPtr securityAttributes);
+    private static Dictionary<string, string>? _virtualBlobPaths;
+    private static Dictionary<string, PakEntry>? _pakEntries;
+    private static SafeFileHandle? _pakHandle;
+    public static bool HasVirtualLayout => _pakEntries != null || _virtualBlobPaths != null;
 
     public static string Prepare(string baseDirectory)
     {
-        var bundled = Path.Combine(baseDirectory, "PetMod");
-        var layoutPath = Path.Combine(bundled, "layout.json");
-        if (!File.Exists(layoutPath))
+        var bundled = Path.GetFullPath(Path.Combine(baseDirectory, "PetMod"));
+        if (Environment.ProcessPath is { } executable && OpenPak(executable, embedded: true))
             return bundled;
 
-        var layoutBytes = File.ReadAllBytes(layoutPath);
-        var version = Convert.ToHexString(SHA256.HashData(layoutBytes))[..16];
-        var assetsRoot = Path.Combine(App.DataDirectory, "assets");
-        var target = Path.Combine(assetsRoot, version);
-        var ready = Path.Combine(target, ".ready");
-        if (File.Exists(ready))
+        var pakPath = Path.Combine(baseDirectory, "PetMod.pak");
+        if (File.Exists(pakPath))
         {
-            App.WriteLog("ASSET_STORE reuse=" + version);
-            return Path.Combine(target, "PetMod");
+            OpenPak(pakPath, embedded: false);
+            return bundled;
         }
 
-        var clock = Stopwatch.StartNew();
-        var temp = target + ".tmp-" + Environment.ProcessId;
-        try
+        var layoutPath = Path.Combine(bundled, "layout.json");
+        if (File.Exists(layoutPath))
         {
-            if (Directory.Exists(temp))
-                Directory.Delete(temp, true);
-            Directory.CreateDirectory(temp);
-
-            var layout = JsonSerializer.Deserialize<Dictionary<string, string>>(layoutBytes)
+            var layout = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(layoutPath))
                 ?? throw new InvalidDataException("layout.json 格式无效");
-            var root = Path.GetFullPath(temp);
-            long linked = 0, copied = 0;
+            var map = new Dictionary<string, string>(layout.Count, StringComparer.OrdinalIgnoreCase);
             foreach (var (logical, blob) in layout)
             {
-                var destination = Path.GetFullPath(Path.Combine(root, "PetMod", logical));
                 var source = Path.GetFullPath(Path.Combine(bundled, blob));
-                if (!destination.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                    || !source.StartsWith(Path.GetFullPath(bundled) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                if (!source.StartsWith(bundled + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("layout.json 路径越界");
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                if (CreateHardLinkW(destination, source, IntPtr.Zero))
-                    linked++;
-                else
-                {
-                    File.Copy(source, destination, true);
-                    copied++;
-                }
+                map.Add(logical, source);
             }
-
-            File.WriteAllText(Path.Combine(temp, ".ready"), version + Environment.NewLine);
-            Directory.CreateDirectory(assetsRoot);
-            if (Directory.Exists(target))
-                Directory.Delete(target, true);
-            Directory.Move(temp, target);
-            CleanupOldVersions(assetsRoot, version);
-            App.WriteLog($"ASSET_STORE build={version} entries={layout.Count} hardlinks={linked} copies={copied} elapsed_ms={clock.ElapsedMilliseconds}");
-            return Path.Combine(target, "PetMod");
+            _virtualBlobPaths = map;
         }
-        catch
-        {
-            try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
-            throw;
-        }
+        return bundled;
     }
 
-    private static void CleanupOldVersions(string assetsRoot, string current)
+    private static bool OpenPak(string path, bool embedded)
     {
+        var clock = Stopwatch.StartNew();
+        var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
+        var retained = false;
         try
         {
-            foreach (var directory in Directory.GetDirectories(assetsRoot))
+            var packSize = RandomAccess.GetLength(handle);
+            var packOffset = 0L;
+            if (embedded)
             {
-                if (string.Equals(Path.GetFileName(directory), current, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var isStaleTemp = Path.GetFileName(directory).Contains(".tmp-", StringComparison.OrdinalIgnoreCase);
-                if (!isStaleTemp && !File.Exists(Path.Combine(directory, ".ready")))
-                    continue;
-                try { Directory.Delete(directory, true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                // 发布脚本在 EXE 末尾依次追加素材包、DKMPEND1 标记和 64 位包长度。
+                Span<byte> footer = stackalloc byte[16];
+                if (packSize < footer.Length) return false;
+                var footerOffset = packSize - footer.Length;
+                ReadExactly(handle, footer, footerOffset);
+                if (!footer[..8].SequenceEqual("DKMPEND1"u8)) return false;
+
+                packSize = BinaryPrimitives.ReadInt64LittleEndian(footer[8..]);
+                if (packSize < 16 || packSize > footerOffset)
+                    throw new InvalidDataException("便携版 PetMod.pak 长度无效");
+                packOffset = footerOffset - packSize;
             }
+
+            Span<byte> header = stackalloc byte[16];
+            ReadExactly(handle, header, packOffset);
+            if (!header[..8].SequenceEqual("DKMPAK01"u8))
+                throw new InvalidDataException("PetMod.pak 文件头无效");
+            var indexLength = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
+            if (indexLength <= 0 || indexLength > 16 * 1024 * 1024 || indexLength > packSize - 16)
+                throw new InvalidDataException("PetMod.pak 索引大小无效");
+            using var index = new PakSliceStream(handle, packOffset + 16, indexLength);
+            using var doc = JsonDocument.Parse(index);
+            var entries = new Dictionary<string, PakEntry>(StringComparer.OrdinalIgnoreCase);
+            var dataBase = 16L + indexLength;
+            foreach (var property in doc.RootElement.EnumerateObject())
+            {
+                var offset = property.Value[0].GetInt64();
+                var length = property.Value[1].GetInt32();
+                if (length <= 0 || offset < 0 || offset > packSize - dataBase - length)
+                    throw new InvalidDataException("PetMod.pak 条目越界：" + property.Name);
+                entries.Add(property.Name, new PakEntry(packOffset + dataBase + offset, length));
+            }
+            _pakHandle = handle;
+            _pakEntries = entries;
+            retained = true;
+            App.WriteLog($"ASSET_STORE pak_index entries={entries.Count} embedded={embedded} elapsed_ms={clock.ElapsedMilliseconds}");
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        finally
+        {
+            if (!retained) handle.Dispose();
+        }
     }
 
-    /// <summary>
-    /// 素材缓存键。先用文件数量、总字节数与最大修改时间做快速签名；
-    /// 签名命中时复用上次完整内容哈希，避免每次启动读取并哈希 300+ MB PNG。
-    /// </summary>
-    public static string GetCacheKey(string petRoot)
+    private static void ReadExactly(SafeFileHandle handle, Span<byte> data, long offset)
     {
-        var files = Directory.GetFiles(petRoot, "*.png", SearchOption.AllDirectories);
-        Array.Sort(files, StringComparer.Ordinal);
-        var metadata = new StringBuilder(files.Length * 80);
-        var prefix = Path.GetFullPath(petRoot) + Path.DirectorySeparatorChar;
-        long total = 0;
-        long maxTicks = 0;
-        foreach (var file in files)
+        while (!data.IsEmpty)
         {
-            var info = new FileInfo(file);
-            total += info.Length;
-            maxTicks = Math.Max(maxTicks, info.LastWriteTimeUtc.Ticks);
-            var relative = file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                ? file[prefix.Length..]
-                : file;
-            metadata.Append(relative).Append(':').Append(info.Length).Append(':')
-                .Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+            var read = RandomAccess.Read(handle, data, offset);
+            if (read == 0) throw new EndOfStreamException();
+            offset += read;
+            data = data[read..];
         }
-        var signature = files.Length + ":" + total + ":" + maxTicks + ":"
-            + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(metadata.ToString())))[..16];
+    }
 
-        var cachePath = Path.Combine(App.DataDirectory, "asset-cache.json");
-        try
+    public static string[] ResolveSequenceFrames(string logicalPrefix, int expectedCount)
+    {
+        IEnumerable<string>? keys = _pakEntries?.Keys ?? (IEnumerable<string>?)_virtualBlobPaths?.Keys;
+        if (keys == null)
+            return Array.Empty<string>();
+        var list = new List<string>(expectedCount);
+        foreach (var key in keys)
         {
-            if (File.Exists(cachePath))
+            if (key.StartsWith(logicalPrefix, StringComparison.OrdinalIgnoreCase)
+                && (key.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                    || key.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)))
             {
-                var cached = JsonSerializer.Deserialize<AssetCacheEntry>(File.ReadAllText(cachePath));
-                if (cached != null && cached.Signature == signature && cached.Hash.Length == 16)
-                {
-                    App.WriteLog("ASSET_HASH mode=cached files=" + files.Length);
-                    return cached.Hash;
-                }
+                var fileName = key.AsSpan(logicalPrefix.Length);
+                if (fileName.IndexOf('/') < 0 && fileName.StartsWith("frame_", StringComparison.OrdinalIgnoreCase))
+                    list.Add(key);
             }
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or NullReferenceException)
-        {
-            App.WriteLog("ASSET_HASH cache_reset");
-        }
-
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var file in files)
-            hash.AppendData(File.ReadAllBytes(file));
-        var value = Convert.ToHexString(hash.GetHashAndReset())[..16];
-        try
-        {
-            Directory.CreateDirectory(App.DataDirectory);
-            File.WriteAllText(cachePath, JsonSerializer.Serialize(new AssetCacheEntry
-            {
-                Signature = signature,
-                Hash = value
-            }));
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        App.WriteLog("ASSET_HASH mode=full files=" + files.Length);
-        return value;
+        list.Sort(StringComparer.Ordinal);
+        return list.ToArray();
     }
+
+    public static Stream OpenFrameRead(string logicalOrPhysicalPath)
+    {
+        if (_pakEntries != null && _pakHandle != null && _pakEntries.TryGetValue(logicalOrPhysicalPath, out var entry))
+            return new PakSliceStream(_pakHandle, entry.Offset, entry.Length);
+        if (_virtualBlobPaths != null && _virtualBlobPaths.TryGetValue(logicalOrPhysicalPath, out var physical))
+            return File.OpenRead(physical);
+        return File.OpenRead(logicalOrPhysicalPath);
+    }
+
 }

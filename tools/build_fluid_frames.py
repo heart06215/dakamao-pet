@@ -11,6 +11,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from build_blink_frames import fitted_frame
 from head_palette import normalize as normalize_head_palette
+from head_palette import NAMES as HEAD_PALETTE_NAMES
+from global_palette import normalize_keyframe, write_report as write_palette_report
+from seamless import seamless_inbetween
 from continuous_morph import morph as continuous_morph, ROLL_POINTS
 
 
@@ -123,12 +126,38 @@ def save_base(folder: str, poses: list[Image.Image]) -> None:
         pose.save(destination / f"frame_{index:02}.png")
 
 
+def bridge_large_steps(sequence: list[Image.Image]) -> list[Image.Image]:
+    """Add grounded guide poses where adjacent drawings cannot move in one step."""
+    def center(image):
+        mask = (np.asarray(image.getchannel("A")) > 128).astype(np.uint8)
+        moments = cv2.moments(mask, binaryImage=True)
+        return np.array((moments["m10"], moments["m01"])) / moments["m00"]
+
+    result = [sequence[0]]
+    floor = 248 * FRAME_SCALE
+    for first, second in zip(sequence, sequence[1:]):
+        start, end = center(first), center(second)
+        steps = int(np.ceil(np.linalg.norm(end - start) / 17))
+        for part in range(1, steps):
+            t = part / steps
+            image = seamless_inbetween(first, second, t)
+            middle = start * (1 - t) + end * t
+            x, y = center(image)
+            scale = (floor - y) / (floor - middle[1])
+            transform = (1, 0, x - middle[0], 0, scale, floor * (1 - scale))
+            result.append(image.transform(image.size, Image.Transform.AFFINE, transform, Image.Resampling.BICUBIC))
+        result.append(second)
+    return result
+
+
 def build_picture_style_base() -> None:
     """Build every animation from the approved face and fuller side silhouettes."""
     def pose(name: str, width: int = 150, height: int = 198,
              bottom: int = 248) -> Image.Image:
         image = Image.open(PICTURE_STYLE / f"{name}.png").convert("RGBA")
         image = normalize_head_palette(image, name)
+        # Every other generated drawing gets the same fur/ink palette as
+        # front_neutral; head-touch keys already use the stricter calibration.
         bbox = image.getchannel("A").point(lambda value: 255 if value > 240 else 0).getbbox()
         if bbox is None:
             raise ValueError(f"Empty picture-style keyframe: {name}")
@@ -137,6 +166,7 @@ def build_picture_style_base() -> None:
                     height * FRAME_SCALE / image.height)
         image = image.resize((round(image.width * scale), round(image.height * scale)),
                              Image.Resampling.LANCZOS)
+        image = normalize_keyframe(image, name, skip=HEAD_PALETTE_NAMES)
         result = Image.new("RGBA", (FRAME_SIZE, FRAME_SIZE))
         result.alpha_composite(image, ((FRAME_SIZE - image.width) // 2,
                                       bottom * FRAME_SCALE - image.height))
@@ -215,8 +245,9 @@ def build_picture_style_base() -> None:
     right_eye_cycle = touch_eye_cycle(tilt_right, pose("touch_closed_right"), "right")
     # B loops end with the continuous warp back toward their first pose.
     # Use that exact image to start C, so ending a touch does not jump.
-    touch_loop_exit = continuous_morph(tilt_left_middle, tilt_left_far, 0.8)
-    purr_loop_exit = continuous_morph(tilt_right_middle, tilt_right_far, 0.8)
+    # Must use the same in-between function as expand_all() below.
+    touch_loop_exit = seamless_inbetween(tilt_left_middle, tilt_left_far, 0.8)
+    purr_loop_exit = seamless_inbetween(tilt_right_middle, tilt_right_far, 0.8)
     down_early = pose("down_early", 153, 195)
     down_transition = pose("down_transition", 169, 185)
     down_mid = pose("down_mid", 182, 177)
@@ -235,6 +266,7 @@ def build_picture_style_base() -> None:
     sleep_belly_head_half = pose("sleep_belly_head_half", 208, 170)
     sleep_belly_head_up = pose("sleep_belly_head_up", 208, 170)
     rise_entry = pose("rise_entry", 191, 169)
+    crouch_rise_bridge = pose("crouch_rise_bridge", 186, 173)
     rise_low = pose("rise_low", 194, 166)
     body_face_mask = Image.new("L", (FRAME_SIZE, FRAME_SIZE))
     ImageDraw.Draw(body_face_mask).rectangle((108, 322, 224, 376), fill=255)
@@ -247,6 +279,7 @@ def build_picture_style_base() -> None:
     hold = pose("hold", 154, 218, 230)
     descent = pose("fall_descent", 164, 195, 224)
     fall_pancake = pose("fall_impact", 194, 144)
+    fall_raise_bridge = pose("fall_raise_bridge", 190, 158)
     fall_impact_front = pose("fall_impact_front", 168, 177)
 
     curled_entry = [front, down_early, down_transition, down_mid,
@@ -298,7 +331,7 @@ def build_picture_style_base() -> None:
         "walk/east_blink_single": pose_blink(right_side, [(395, 289, 426, 327)]),
         "idel/sleep_single": curled_entry + [sleep_closed] * 10 + curled_exit,
         "idel/stretch_single": [front, down_early, down_transition, down_mid,
-                                rise_entry, rise_low,
+                                crouch_rise_bridge, rise_entry, rise_low,
                                 rise_half, rise_push, rise_sit, rise_exit, front],
         "idel/tail_swish_single": [front, left_start, left_entry, left_early,
                                     left_middle, left_three,
@@ -317,7 +350,7 @@ def build_picture_style_base() -> None:
         "raised_static/hold_c": [hold, descent],
         "common/falling_single": [descent, moved(descent, 0, 3), descent],
         "common/fall_single": [fall_pancake, fall_pancake,
-                               down_mid, rise_entry, rise_low,
+                               fall_raise_bridge, down_mid, crouch_rise_bridge, rise_entry, rise_low,
                                rise_half, rise_push, rise_sit, rise_exit, front],
         "say/talk_b": [front, talk],
         "shutdown/bye_single": blink_close,
@@ -346,7 +379,7 @@ def build_picture_style_base() -> None:
         "switch_thirsty/thirsty_single": [front, talk, front],
         "switch_up/up_single": [front, tilt_right, front],
         "touch_body/touch_a": [front, down_early, down_transition, down_mid,
-                               rise_entry, rise_low, body_content],
+                               crouch_rise_bridge, rise_entry, rise_low, body_content],
         "touch_body/touch_b": [body_content, moved(body_content, -2), body_content,
                                moved(body_content, 2), body_content],
         "touch_body/touch_c": [body_content, rise_low, rise_half, rise_push, rise_sit,
@@ -381,6 +414,8 @@ def build_picture_style_base() -> None:
     if set(frames) != expected:
         raise ValueError(f"Picture-style animation coverage mismatch: {expected ^ set(frames)}")
     for folder, sequence in frames.items():
+        if folder in {"common/fall_single", "idel/stretch_single", "touch_body/touch_a"}:
+            sequence = bridge_large_steps(sequence)
         if folder.startswith("touch_head/"):
             # Separate the mouth opening from the pose change, keeping the
             # eyes, brows and hair identical throughout the seven mouth keys.
@@ -607,14 +642,16 @@ def expand_all(prefixes: tuple[str, ...] | None = None) -> dict[str, int]:
     frame_times = timing.setdefault("frame_ms", {})
     registration = {path: (name, graph, phase) for name, path, graph, phase in re.findall(
         r"pnganimation#([^:]+):\|path#([^:]+):\|graph#([^:]+):\|animat#([^:]+):", (PET / "info.lps").read_text(encoding="utf-8"))}
+    roll_keys = [Image.open(path).convert("RGBA") for path in sorted((BASE / "sleep/flip_to_belly_single").glob("frame_*.png"))]
+    roll_lookup = {key.tobytes(): points for key, points in zip(roll_keys, ROLL_POINTS)}
     for folder in sorted({p.parent for p in BASE.rglob("frame_*.png")}):
-        originals = [Image.open(path).convert("RGBA") for path in sorted(folder.glob("frame_*.png"))]
-        if len(originals) < 2:
-            continue
         relative = folder.relative_to(BASE)
         sequence_name = str(relative).replace("\\", "/")
         if prefixes and not sequence_name.startswith(prefixes):
-            continue;
+            continue
+        originals = [Image.open(path).convert("RGBA") for path in sorted(folder.glob("frame_*.png"))]
+        if len(originals) < 2:
+            continue
         crisp_keys = relative.parts[0] in {"sleep", "walk"} or sequence_name in {
             "idel/doze_a", "idel/doze_b", "idel/doze_c", "startup/boot_single", "shutdown/bye_single",
             "idel/blink_a", "idel/blink_b", "idel/blink_c",
@@ -639,8 +676,6 @@ def expand_all(prefixes: tuple[str, ...] | None = None) -> dict[str, int]:
             "sleep/flip_to_belly_single", "sleep/flip_to_curled_single",
             "walk/west_b", "walk/east_b",
         }
-        roll_keys = [Image.open(path).convert("RGBA") for path in sorted((BASE / "sleep/flip_to_belly_single").glob("frame_*.png"))]
-        roll_lookup = {key.tobytes(): points for key, points in zip(roll_keys, ROLL_POINTS)}
         # Flip trajectories are built once below with their own global easing.
         if dense and sequence_name not in {"sleep/flip_to_belly_single", "sleep/flip_to_curled_single"}:
             divisions = (16 if sequence_name in {"sleep/flip_to_belly_single", "sleep/flip_to_curled_single"} else
@@ -680,9 +715,15 @@ def expand_all(prefixes: tuple[str, ...] | None = None) -> dict[str, int]:
                     if first.tobytes() == second.tobytes():
                         frame = first
                     elif relative.parts[0] == "sleep" or sequence_name == "idel/sleep_single" or (relative.parts[0] == "touch_head" and not mouth_only and not eyes_only):
-                        frame = continuous_morph(first, second, step / local_divisions, points)
+                        # Roll keys keep their hand-placed mesh landmarks; every other
+                        # pair gets alignment, palette ramp and the wide handoff.
+                        frame = (continuous_morph(first, second, step / local_divisions, points)
+                                 if points is not None else
+                                 seamless_inbetween(first, second, step / local_divisions))
                     else:
-                        frame = midpoint(first, second, fraction=step / local_divisions, single_texture=True)
+                        # Former single_texture midpoint switched drawings at 0.5,
+                        # producing one visible pop (shape, position and color) per key pair.
+                        frame = seamless_inbetween(first, second, step / local_divisions)
                     if mouth_only:
                         # Optical flow is evaluated on the full frame, but only
                         # its mouth pixels enter the animation.
@@ -696,7 +737,7 @@ def expand_all(prefixes: tuple[str, ...] | None = None) -> dict[str, int]:
                     result.append(frame)
                     if eyes_only:
                         overrides[len(result) - 1] = 40 if np.array_equal(a, b) else 10
-            if not is_loop or closed_walk_loop:
+            if not is_loop:
                 result.append(originals[-1])
         elif crisp_keys:
             result = originals
@@ -778,6 +819,7 @@ def contact(name: str, folders: list[str]) -> None:
 def main() -> None:
     snapshot_originals()
     build_picture_style_base()
+    write_palette_report()
     counts = expand_all()
     contact("blink", ["idel/blink_a", "idel/blink_b", "idel/blink_c"])
     contact("fall", ["common/falling_single", "common/fall_single"])

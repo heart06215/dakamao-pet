@@ -9,8 +9,6 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using DakamaoPet;
-using VPet_Simulator.Core;
-using static VPet_Simulator.Core.GraphInfo;
 
 internal static class Program
 {
@@ -18,7 +16,7 @@ internal static class Program
     private static extern IntPtr GetWindowLongPtr(IntPtr hwnd,int index);
     private static readonly BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
     private static object? Field(PetWindow window,string name)=>typeof(PetWindow).GetField(name,Private)!.GetValue(window);
-    private static void Call(PetWindow window,string name,params object?[] args)=>typeof(PetWindow).GetMethod(name,Private)!.Invoke(window,args);
+    private static object? Call(PetWindow window,string name,params object?[] args)=>typeof(PetWindow).GetMethod(name,Private)!.Invoke(window,args);
     private static void Assert(bool condition,string name,Dictionary<string,object> report)
     { if(!condition) throw new InvalidOperationException(name); report[name]=true; }
 
@@ -75,10 +73,8 @@ internal static class Program
                 Assert(text.Contains("不应该以任何形式付款购买") && text.Contains("鸣潮二创形象大卡猫") && text.Contains("已获得上游形象作者授权") && text.Contains("space.bilibili.com/350988058"),"declaration_scope_and_required_text",report);
                 Assert(declarationPanel.Children.OfType<TextBox>().Single().Text.StartsWith("https://github.com/"),"github_placeholder_present",report);
                 declaration.Close();
-                var main=(VPet_Simulator.Core.Main)Field(window,"_main")!; main.EventTimer.Stop();
-                // This marker prevents random legacy idle callbacks interfering
-                // with the explicitly checked high-density sequence stages.
-                typeof(PetWindow).GetField("_previewSequence",Private)!.SetValue(window,new List<PNGAnimation>());
+                Call(window,"StopIdleEvents");
+                var hitSurface=(Border)Field(window,"_petHitSurface")!;
                 foreach(var (name,phase) in new[] {("sleep_roll_to_belly",AnimatType.Single),("sleep_roll_to_curled",AnimatType.Single),("sleep_curled",AnimatType.C_End),("touch_head_touch",AnimatType.A_Start),("raised_static_hold",AnimatType.B_Loop),("falling",AnimatType.Single)})
                 {
                     var completed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,8 +85,8 @@ internal static class Program
                 window.IsEnabled=true;
                 var hit=window.InputHitTest(new Point(window.ActualWidth*.5,window.ActualHeight*.65)) as DependencyObject;
                 var belongs=false;
-                while(hit!=null) { if(ReferenceEquals(hit,main)) {belongs=true;break;} hit=VisualTreeHelper.GetParent(hit); }
-                Assert(belongs && main.Visibility==Visibility.Visible && main.Opacity==0,"original_input_surface_retained_during_fluid_playback",report);
+                while(hit!=null) { if(ReferenceEquals(hit,hitSurface)) {belongs=true;break;} hit=VisualTreeHelper.GetParent(hit); }
+                Assert(belongs && hitSurface.Visibility==Visibility.Visible,"native_hit_surface_retained_during_fluid_playback",report);
                 window.IsEnabled=false;
                 Call(window,"StopPreview",false);
                 async Task WaitForSleep()
@@ -112,7 +108,7 @@ internal static class Program
                 Assert((string)Field(window,"_sleepAction")! != firstPose,"second_sleep_click_changes_pose",report);
                 Assert(ReferenceEquals(sharedImage,Field(window,"_fluidImage")) && sharedImage.Visibility==Visibility.Visible
                     && sharedImage.Source is System.Windows.Media.Imaging.BitmapSource source && source.PixelWidth==512
-                    && main.Opacity==0,"static_sleep_and_roll_share_original_png_renderer",report);
+                    && !sharedImage.IsHitTestVisible,"static_sleep_and_roll_share_renderer",report);
                 Assert(sharedImage.Source is System.Windows.Media.Imaging.BitmapSource readyPixels
                     && readyPixels.Format==PixelFormats.Pbgra32 && readyPixels.IsFrozen,
                     "render_frames_are_frozen_predecoded_pbgra32",report);
@@ -120,6 +116,51 @@ internal static class Program
                 await WaitForSleep();
                 Assert((string)Field(window,"_sleepAction")! == firstPose,"third_sleep_click_rolls_back",report);
                 Call(window,"CancelSleep",false);
+
+                slider.Value=100;
+                await Task.Delay(40);
+                var desktop=(Rect)Call(window,"GetDesktopWorkArea")!;
+                var leftEdge=desktop.Left;
+                var rightEdge=desktop.Right-window.ActualWidth;
+                window.Left=leftEdge;
+                string? WalkStage()
+                {
+                    var run=Field(window,"_fluidRun");
+                    return (string?)run?.GetType().GetField("Key")?.GetValue(run);
+                }
+                async Task WaitForWalk(Func<bool> condition,string step)
+                {
+                    for(var i=0;i<200;i++)
+                    {
+                        if(condition()) return;
+                        await Task.Delay(25);
+                    }
+                    throw new TimeoutException(step);
+                }
+                Call(window,"SelectRingAction","__walk");
+                await WaitForWalk(()=>WalkStage()=="walk_right/B_Loop" && window.Left>leftEdge+2,"Did not start walking right");
+                Call(window,"ShowSettingsPage");
+                await Task.Delay(100);
+                var pausedLeft=window.Left;
+                var pausedFrame=sharedImage.Source;
+                await Task.Delay(1300);
+                Assert(window.Left==pausedLeft && ReferenceEquals(sharedImage.Source,pausedFrame)
+                    && WalkStage()=="walk_right/B_Loop","walking_pauses_both_feet_and_position_while_settings_are_open",report);
+                ((Window)Field(window,"_settingsPage")!).Close();
+                await WaitForWalk(()=>window.Left>pausedLeft+0.5,"Did not resume walking after closing settings");
+                report["walking_resumes_after_closing_settings"]=true;
+
+                window.Left=rightEdge-2;
+                await WaitForWalk(()=>WalkStage()=="walk_right/C_End","Did not settle at the right edge");
+                Assert(Math.Abs(window.Left-rightEdge)<=0.5,"walking_settles_at_work_area_edge",report);
+                await WaitForWalk(()=>WalkStage()=="walk_left/B_Loop" && window.Left<rightEdge-2,"Did not walk left after turning");
+                report["walking_reverses_after_settling_at_edge"]=true;
+
+                bool? walkingAtNextAction=null;
+                Call(window,"RequestSmoothAction",(Action)(()=>walkingAtNextAction=(bool)Field(window,"_walking")!));
+                await WaitForWalk(()=>walkingAtNextAction.HasValue,"Queued action did not run after walking");
+                Assert(walkingAtNextAction==false,"walking_settles_before_queued_action",report);
+
                 var logDirectory=(string)typeof(App).GetProperty("DataDirectory",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
                 report["log_directory"]=logDirectory;
                 report["roll_playback_samples"]=File.ReadLines(Path.Combine(logDirectory,"app.log"))

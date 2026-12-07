@@ -10,11 +10,31 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from build_fluid_frames import midpoint, premultiplied
+from build_fluid_frames import premultiplied
 
 ROOT=Path(__file__).resolve().parents[1]
 PET=ROOT/"DakamaoPet/PetMod/pet/dakamao"
 OUT=ROOT/"DakamaoPet/PetMod/fluid"
+
+
+def resample_between(first: Image.Image, second: Image.Image, fraction: float) -> Image.Image:
+    """Resample the motion already baked into the source sequence."""
+    width, height = first.size
+    source = [np.asarray(first), np.asarray(second)]
+    frames = [premultiplied(pixels) for pixels in source]
+    locations = []
+    for pixels in source:
+        m = cv2.moments((pixels[..., 3] > 128).astype(np.uint8), binaryImage=True)
+        locations.append(np.array((m["m10"], m["m01"])) / max(1, m["m00"]))
+    dx, dy = locations[1] - locations[0]
+    if abs(dx) + abs(dy) > .4:
+        for i, amount in enumerate((fraction, fraction - 1)):
+            transform = np.float32([[1, 0, dx * amount], [0, 1, dy * amount]])
+            frames[i] = cv2.warpAffine(frames[i], transform, (width, height), flags=cv2.INTER_LINEAR)
+    mixed = frames[0] * (1 - fraction) + frames[1] * fraction
+    alpha = mixed[..., 3:4]
+    mixed[..., :3] /= np.maximum(alpha, .001)
+    return Image.fromarray(np.uint8(np.clip(np.rint(mixed * 255), 0, 255)))
 
 
 def ear_bounce(image: Image.Image, amount: float) -> Image.Image:
@@ -62,17 +82,21 @@ def reduce_idle_float() -> None:
         frame.save(path)
 
 
-def build() -> None:
+def build(*, keep_roll: bool = False, only: tuple[str, ...] = ()) -> None:
     timing=json.loads((ROOT/"tools/animation_timing.json").read_text(encoding="utf-8"))
     registrations=re.findall(r"pnganimation#([^:]+):\|path#([^:]+):\|graph#([^:]+):\|animat#([^:]+):",(PET/"info.lps").read_text(encoding="utf-8"))
-    reduce_idle_float()
-    manifest={}
+    if not only or "default/breathe_b" in only:
+        reduce_idle_float()
+    manifest={key: value for key, value in json.loads((OUT/"manifest.json").read_text(encoding="utf-8")).items()
+              if only or key.startswith("sleep_roll_")}
     for name,folder,graph,phase in registrations:
+        if name == "land" or name.startswith("sleep_roll_") or (only and folder not in only):
+            continue
         selected=(folder.startswith(("touch_head/","touch_body/")) or folder in {
             "default/breathe_b","sleep/curled_a","sleep/curled_c",
             "sleep/flip_to_belly_single","sleep/flip_to_curled_single",
             "sleep/curled_touch_single","sleep/belly_touch_single",
-            "idel/stretch_single","idel/sleep_single","common/fall_single",
+            "idel/stretch_single","idel/sleep_single",
             "idel/blink_a","idel/blink_b","idel/blink_c",
             "idel/doze_a","idel/doze_b","idel/doze_c"})
         if not selected: continue
@@ -95,7 +119,7 @@ def build() -> None:
             if timestamp==total: image=frames[-1]
             elif fraction<0.001 or first.tobytes()==second.tobytes(): image=first
             else:
-                image=midpoint(first,second,fraction=fraction,single_texture=False)
+                image=resample_between(first,second,fraction)
                 a,b=np.asarray(first),np.asarray(second)
                 changed=np.any(a!=b,axis=2)
                 rows,columns=np.nonzero(changed)
@@ -110,16 +134,28 @@ def build() -> None:
                 amount=7*np.sin(np.pi*u)**2*(1+0.3*np.sin(6*np.pi*u))
                 image=ear_bounce(image,float(amount))
             output_count+=1
-            image.save(destination/f"frame_{output_count:04}.png")
+            image.save(destination/f"frame_{output_count:04}.png", compress_level=3)
         manifest[name+"/"+phase]={"path":folder,"frame_ms":cadence,"duration_ms":total,"count":output_count}
         print(f"{folder}: {len(frames)} -> {output_count} ({cadence}ms)",flush=True)
+    if not only or "common/fall_single" in only:
+        from build_landing_recovery import update_manifest as build_landing_recovery
+        manifest.setdefault("land/Single", {"path": "common/fall_single"})
+        count, duration = build_landing_recovery(manifest)
+        print(f"common/fall_single: {count} frames ({duration}ms)", flush=True)
     (OUT/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     print(f"smooth_sequences={len(manifest)} frames={sum(v['count'] for v in manifest.values())}",flush=True)
     from build_render_manifest import build as build_render_manifest
     build_render_manifest()
-    if (ROOT/"tools/sequence_sources/sleep_roll_v24/early_sheet.png").exists():
+    if not only and not keep_roll and (ROOT/"tools/sequence_sources/sleep_roll_v24/early_sheet.png").exists():
         from build_sleep_roll import build as build_sleep_roll
         build_sleep_roll()
 
 
-if __name__=="__main__": build()
+if __name__=="__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--keep-roll", action="store_true", help="保留专用翻身构建的现有帧")
+    parser.add_argument("--only", nargs="+", default=(), metavar="SEQUENCE")
+    args = parser.parse_args()
+    build(keep_roll=args.keep_roll, only=tuple(args.only))

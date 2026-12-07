@@ -24,8 +24,11 @@ public partial class PetWindow
     private Window? _unlockBadge;
     private Window? _settingsPage;
     private Window? _declarationPage;
-    private static readonly Brush PanelBackground = new SolidColorBrush(Color.FromRgb(31,48,67));
-    private static readonly Brush PanelBorder = new SolidColorBrush(Color.FromRgb(213,232,244));
+    private static readonly Brush PanelBackground = new SolidColorBrush(Color.FromRgb(250, 246, 245)); // 银白暖毛色 #FAF6F5
+    private static readonly Brush PanelBorder = new SolidColorBrush(Color.FromRgb(101, 154, 228));     // 晴空蓝眼睛/发带 #659AE4
+    private static readonly Brush PanelInk = new SolidColorBrush(Color.FromRgb(90, 62, 57));           // 暖棕描线 #5A3E39
+    private static readonly Brush PanelInputBackground = new SolidColorBrush(Color.FromRgb(240, 233, 232));
+    private static readonly Brush PanelSoftBorder = new SolidColorBrush(Color.FromRgb(196, 184, 186)); // 阴影毛色 #C4B8BA
     private static string DesktopSettingsPath => Path.Combine(App.DataDirectory,"desktop-settings.json");
     private const int GwlExStyle = -20;
     private const long WsExTransparent = 0x20;
@@ -153,7 +156,7 @@ public partial class PetWindow
 
     private static TextBlock PageText(string text, bool heading=false) => new()
     {
-        Text=text, TextWrapping=TextWrapping.Wrap, Foreground=Brushes.White,
+        Text=text, TextWrapping=TextWrapping.Wrap, Foreground=PanelInk,
         FontSize=heading?16:13, FontWeight=heading?FontWeights.SemiBold:FontWeights.Normal,
         Margin=new Thickness(0,0,0,12), LineHeight=22
     };
@@ -163,8 +166,8 @@ public partial class PetWindow
         if (_settingsPage != null) { _settingsPage.Activate(); return; }
         var panel=new StackPanel();
         panel.Children.Add(PageText("桌面交互设定",true));
-        var top=new CheckBox { Content="强制置顶",IsChecked=_desktopSettings.AlwaysOnTop,Foreground=Brushes.White,MinHeight=32 };
-        var clicks=new CheckBox { Content="允许点击和拖拽桌宠",IsChecked=_desktopSettings.AllowClicks,Foreground=Brushes.White,MinHeight=32,IsEnabled=_desktopSettings.AlwaysOnTop };
+        var top=new CheckBox { Content="强制置顶",IsChecked=_desktopSettings.AlwaysOnTop,Foreground=PanelInk,MinHeight=32 };
+        var clicks=new CheckBox { Content="允许点击和拖拽桌宠",IsChecked=_desktopSettings.AllowClicks,Foreground=PanelInk,MinHeight=32,IsEnabled=_desktopSettings.AlwaysOnTop };
         panel.Children.Add(top); panel.Children.Add(clicks);
         panel.Children.Add(PageText("置顶后可关闭点击：鼠标会穿过桌宠操作下方应用。头顶图标下的锁按钮仍可点击，点击即可解锁。"));
         top.Click += (_,_) =>
@@ -196,7 +199,7 @@ public partial class PetWindow
         panel.Children.Add(new TextBox
         {
             Text="https://github.com/heart06215/dakamao-pet",IsReadOnly=true,
-            Background=PanelBackground,Foreground=Brushes.White,BorderBrush=PanelBorder,
+            Background=PanelInputBackground,Foreground=PanelInk,BorderBrush=PanelSoftBorder,
             Padding=new Thickness(8),Margin=new Thickness(0,0,0,12)
         });
         panel.Children.Add(PageText("本项目有权许可的新增贡献采用 CC BY-NC-SA 4.0（署名、非商业性使用、相同方式共享）。"));

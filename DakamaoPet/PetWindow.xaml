@@ -17,9 +17,9 @@
             <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Foreground" Value="White" />
-            <Setter Property="Background" Value="#FF285780" />
-            <Setter Property="BorderBrush" Value="#FFD5E8F4" />
+            <Setter Property="Foreground" Value="#FF5A3E39" />
+            <Setter Property="Background" Value="#FFFAF6F5" />
+            <Setter Property="BorderBrush" Value="#FF659AE4" />
             <Setter Property="BorderThickness" Value="1.5" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -34,13 +34,13 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Chrome" Property="Background" Value="#FF3975A5" />
+                                <Setter TargetName="Chrome" Property="Background" Value="#FFF5D6D4" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Chrome" Property="Background" Value="#FF173D60" />
+                                <Setter TargetName="Chrome" Property="Background" Value="#FFE9BEBB" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#FFFFD788" />
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="#FFD09A56" />
                                 <Setter TargetName="Chrome" Property="BorderThickness" Value="3" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -53,7 +53,9 @@
         </Style>
         <Style x:Key="RingCenterButtonStyle" TargetType="Button" BasedOn="{StaticResource RingActionButtonStyle}">
             <Setter Property="FontSize" Value="12" />
-            <Setter Property="Background" Value="#FF153B5B" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Background" Value="#FF659AE4" />
+            <Setter Property="BorderBrush" Value="#FFFAF6F5" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -64,13 +66,13 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Disc" Property="Fill" Value="#FF3975A5" />
+                                <Setter TargetName="Disc" Property="Fill" Value="#FF4F84CF" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Disc" Property="Fill" Value="#FF173D60" />
+                                <Setter TargetName="Disc" Property="Fill" Value="#FF3B6BB3" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Disc" Property="Stroke" Value="#FFFFD788" />
+                                <Setter TargetName="Disc" Property="Stroke" Value="#FFD09A56" />
                                 <Setter TargetName="Disc" Property="StrokeThickness" Value="4" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -115,8 +117,8 @@
                 HorizontalAlignment="Center" VerticalAlignment="Top"
                 Margin="0,12,0,0"
                 CornerRadius="19"
-                Background="#EC2368BC"
-                BorderBrush="#FFFFF5D8" BorderThickness="2"
+                Background="#EC659AE4"
+                BorderBrush="#FFE7BF7E" BorderThickness="2"
                 Cursor="SizeAll"
                 Panel.ZIndex="2"
                 MouseLeftButtonDown="DragHandle_MouseLeftButtonDown"
@@ -131,15 +133,15 @@
                Placement="AbsolutePoint" PopupAnimation="Fade">
             <Canvas Width="160" Height="160" KeyboardNavigation.TabNavigation="Cycle">
                 <Ellipse Width="154" Height="154" Canvas.Left="3" Canvas.Top="3"
-                         Fill="#F01A2738" Stroke="#D5B5D9F0" StrokeThickness="2">
+                         Fill="#F4FAF6F5" Stroke="#FF659AE4" StrokeThickness="2">
                     <Ellipse.Effect>
-                        <DropShadowEffect Color="#FF080F1A" BlurRadius="18" ShadowDepth="5" Opacity="0.55" />
+                        <DropShadowEffect Color="#FF5A3E39" BlurRadius="16" ShadowDepth="4" Opacity="0.28" />
                     </Ellipse.Effect>
                 </Ellipse>
                 <Ellipse Width="112" Height="112" Canvas.Left="24" Canvas.Top="24"
-                         Stroke="#6DA4C6E5" StrokeThickness="1" IsHitTestVisible="False" />
+                         Stroke="#88D09A56" StrokeThickness="1" IsHitTestVisible="False" />
                 <Ellipse Width="56" Height="56" Canvas.Left="52" Canvas.Top="52"
-                         Fill="#FF1F3043" Stroke="#8DB2D4EC" StrokeThickness="1"
+                         Fill="#FFF5D6D4" Stroke="#FFC4B8BA" StrokeThickness="1"
                          IsHitTestVisible="False" />
                 <Canvas x:Name="RingButtons" Width="160" Height="160" />
                 <Button x:Name="RingCenterButton" Width="44" Height="44"
@@ -150,17 +152,18 @@
         </Popup>
         <Popup x:Name="SizePopup" AllowsTransparency="True" StaysOpen="False"
                Placement="AbsolutePoint" Opened="SizePopup_Opened">
-            <Border Width="188" Padding="12" Background="#FF1F3043"
-                    BorderBrush="#FFD5E8F4" BorderThickness="1.5" CornerRadius="12"
+            <Border Width="188" Padding="12" Background="#FFFAF6F5"
+                    BorderBrush="#FF659AE4" BorderThickness="1.5" CornerRadius="12"
                     KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="SizePopup_KeyDown">
                 <StackPanel>
-                    <TextBlock x:Name="SizeValueText" Text="大小 100%" Foreground="White"
-                               FontFamily="Microsoft YaHei UI" FontSize="12" Margin="0,0,0,6" />
+                    <TextBlock x:Name="SizeValueText" Text="大小 100%" Foreground="#FF5A3E39"
+                               FontWeight="SemiBold" FontFamily="Microsoft YaHei UI" FontSize="12" Margin="0,0,0,6" />
                     <Slider x:Name="SizeSlider" Minimum="60" Maximum="300" Value="100"
                             SmallChange="5" LargeChange="20" Height="30"
                             AutomationProperties.Name="大卡猫大小百分比"
                             ValueChanged="SizeSlider_ValueChanged" />
                     <ComboBox x:Name="SizePresets" Height="28" Margin="0,4,0,0"
+                              Foreground="#FF5A3E39" Background="#FFF0E9E8" BorderBrush="#FFC4B8BA"
                               AutomationProperties.Name="大小预设档位"
                               SelectionChanged="SizePresets_SelectionChanged">
                         <ComboBoxItem Content="60%" />

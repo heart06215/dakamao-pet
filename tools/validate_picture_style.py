@@ -117,7 +117,10 @@ def main() -> None:
         ("touch_head/purr_c", "sleep/curled_a"),
     ]
     for before, after in transition_pairs:
-        last = sorted((PET / before).glob("frame_*.png"))[-1]
+        paths = sorted((PET / before).glob("frame_*.png"))
+        # The walking loops are half-open. Their next logical frame is the
+        # same side pose that starts blinking or the stop animation.
+        last = paths[0] if before in {"walk/west_b", "walk/east_b"} else paths[-1]
         first = sorted((PET / after).glob("frame_*.png"))[0]
         with Image.open(last) as old, Image.open(first) as new:
             old_pixels = np.asarray(old.convert("RGBA"))
@@ -130,8 +133,8 @@ def main() -> None:
                 issues.append(f"Discontinuous animation seam: {before} -> {after}")
     forward_roll = sorted((PET / "sleep/flip_to_belly_single").glob("frame_*.png"))
     reverse_roll = sorted((PET / "sleep/flip_to_curled_single").glob("frame_*.png"))
-    if len(forward_roll) != 97 or any(a.read_bytes() != b.read_bytes() for a,b in zip(forward_roll,reversed(reverse_roll))):
-        issues.append("Sleep flips do not share the exact 97-frame reversed trajectory")
+    if not forward_roll or len(forward_roll) != len(reverse_roll) or any(a.read_bytes() != b.read_bytes() for a,b in zip(forward_roll,reversed(reverse_roll))):
+        issues.append("Sleep flips do not share an exact reversed trajectory")
     neutral = (PET / "default/breathe_b/frame_01.png").read_bytes()
     idle_singles = [
         "idel/groom_single", "idel/look_around_single",
@@ -230,7 +233,8 @@ def main() -> None:
         if len(matches) < 4:
             issues.append(f"Touch closed-eye hold missing: {side}")
     body_expression = np.asarray(Image.open(PET / "touch_body/touch_b/frame_01.png"))
-    body_neutral = np.asarray(Image.open(ROOT / "tools/base_frames/touch_body/touch_a/frame_06.png"))
+    body_pose_keys = sorted((ROOT / "tools/base_frames/touch_body/touch_a").glob("frame_*.png"))
+    body_neutral = np.asarray(Image.open(body_pose_keys[-2]))
     body_fixed = np.ones((512, 512), dtype=bool)
     body_fixed[317:382, 102:230] = False
     if not np.array_equal(body_expression[body_fixed], body_neutral[body_fixed]):

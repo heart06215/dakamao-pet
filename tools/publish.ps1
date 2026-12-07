@@ -4,16 +4,29 @@ param(
     [string]$Version,
     [switch]$Validate,
     [switch]$Tag,
-    [switch]$SkipDedup
+    [switch]$SkipDedup,
+    [switch]$NoRestore,
+    [switch]$Folder,
+    [string]$PreparedPack,
+    [ValidateSet('off', 'lossless', 'quality95')][string]$WebP = 'lossless'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'DakamaoPet\DakamaoPet.csproj'
 $output = Join-Path $root 'release'
+$staging = Join-Path $root ('.build\publish-' + [Guid]::NewGuid().ToString('N'))
 $python = Join-Path $root '.venv-animation\Scripts\python.exe'
-$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
-if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' }
+$localDotnet = Join-Path $root '.build\dotnet-10\dotnet.exe'
+if (Test-Path -LiteralPath $localDotnet) {
+    $dotnet = $localDotnet
+} else {
+    $dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+}
+$sdkVersion = & $dotnet --version
+if ($LASTEXITCODE -ne 0 -or $sdkVersion -notmatch '^(\d+)\.' -or [int]$Matches[1] -lt 10) {
+    throw '发布需要 .NET 10 或更新的 SDK，请检查 PATH 中选中的 dotnet。'
+}
 
 function Read-ProjectVersion {
     [xml]$xml = Get-Content -LiteralPath $project -Raw -Encoding UTF8
@@ -47,6 +60,10 @@ if ($Validate) {
     if ($LASTEXITCODE -ne 0) { throw '画面风格校验失败。' }
     & $python (Join-Path $root 'tools\validate_smooth_playback.py')
     if ($LASTEXITCODE -ne 0) { throw '序列播放校验失败。' }
+    & $python (Join-Path $root 'tools\validate_motion_continuity.py') --strict
+    if ($LASTEXITCODE -ne 0) { throw '动作连续性校验失败：存在跳帧、整身跳动或颜色闪烁，详见 tools\qa\motion-continuity.json。' }
+    & $python (Join-Path $root 'tools\validate_roll_motion.py') --strict --local-contours
+    if ($LASTEXITCODE -ne 0) { throw '翻身的局部轮廓或运动加速度仍超出验收限值。' }
 }
 
 $publishArgs = @(
@@ -54,36 +71,57 @@ $publishArgs = @(
     '-p:PublishProfile=Portable',
     ('-p:Version=' + $Version),
     '-c', 'Release',
-    '-o', $output,
+    '-o', $staging,
     '--nologo'
 )
+if ($NoRestore) { $publishArgs += '--no-restore' }
+if ($Folder) { $publishArgs += @('-p:PublishSingleFile=false', '-p:IncludeAllContentForSelfExtract=false') }
 $dedupReport = $null
-if (-not $SkipDedup) {
+if ($PreparedPack) {
+    if ($SkipDedup) { throw '-PreparedPack 与 -SkipDedup 不能同时使用。' }
+    $pak = (Resolve-Path -LiteralPath $PreparedPack).Path
+    $publishArgs += ('-p:DedupPackPath=' + $pak)
+} elseif (-not $SkipDedup) {
     Write-Host '=== 生成去重素材 ==='
-    $dedup = Join-Path $root 'DakamaoPet\obj\petmod-dedup'
-    $json = (& $python (Join-Path $root 'tools\build_dedup_assets.py') --out $dedup --verify | Out-String)
+    $pak = Join-Path $root 'DakamaoPet\obj\petmod-pack\PetMod.pak'
+    $json = (& $python (Join-Path $root 'tools\build_dedup_assets.py') --runtime-pack $pak --webp $WebP --verify | Out-String)
     if ($LASTEXITCODE -ne 0) { throw '去重素材生成失败。' }
-    if (-not (Test-Path -LiteralPath (Join-Path $dedup 'layout.json'))) {
-        throw '去重素材缺少 layout.json。'
+    if (-not (Test-Path -LiteralPath $pak)) {
+        throw '去重素材缺少 PetMod.pak。'
     }
     $dedupReport = $json | ConvertFrom-Json
-    Write-Host ("唯一内容 {0} / {1} 个文件，节省 {2:N1} MB" -f `
-        $dedupReport.unique_files, $dedupReport.files, ($dedupReport.saved_bytes / 1MB))
-    $publishArgs += ('-p:DedupAssetsPath=' + $dedup)
+    Write-Host ("唯一内容 {0} / {1} 个文件，节省 {2:N1} MB（单包 PetMod.pak：{3:N1} MB）" -f `
+        $dedupReport.unique_files, $dedupReport.files, ($dedupReport.saved_bytes / 1MB), ($dedupReport.pak_bytes / 1MB))
+    $publishArgs += ('-p:DedupPackPath=' + $pak)
 }
 
-Write-Host '=== 单文件发布 ==='
-if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Recurse -Force }
+$appendPack = !$Folder -and !$SkipDedup
+if ($appendPack) { $publishArgs += '-p:AppendPortablePack=true' }
+
+Write-Host '=== 发布 ==='
 & $dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) { throw '发布失败，请查看上面的构建错误。' }
 
-$exe = Join-Path $output '大卡猫.exe'
+$exe = Join-Path $staging '大卡猫.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw '发布没有生成大卡猫.exe。' }
+if ($appendPack) {
+    & (Join-Path $PSScriptRoot 'append_portable_pack.ps1') -Executable $exe -Pack (Join-Path $staging 'PetMod.pak')
+}
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+if ($Folder) {
+    foreach ($doc in 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
+        Copy-Item -LiteralPath (Join-Path $root $doc) -Destination $staging -Force
+    }
+    $zip = Join-Path $output ("DakamaoPet-{0}-win-x64-portable.zip" -f $Version)
+    Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -CompressionLevel Optimal -Force
+    Write-Host ("绿色版：{0}" -f $zip)
+    return
+}
 if (-not $SkipDedup -and (Get-Item -LiteralPath $exe).Length -gt 750MB) {
     throw '发布体积异常（仍接近未去重大小），请检查 DedupAssetsPath 是否生效。'
 }
 
-$assetMode = if ($SkipDedup) { 'full' } else { 'dedup' }
+$assetMode = if ($SkipDedup) { 'full' } else { 'pak-' + $WebP }
 $named = Join-Path $output ("DakamaoPet-{0}-win-x64.exe" -f $Version)
 Move-Item -LiteralPath $exe -Destination $named -Force
 Copy-Item -LiteralPath $named -Destination (Join-Path $root '大卡猫.exe') -Force
@@ -128,6 +166,7 @@ $report = [ordered]@{
     PublishedAt = (Get-Date).ToString('o')
 }
 $reportPath = Join-Path $root ("tools\qa\publish-{0}.json" -f $Version)
+New-Item -ItemType Directory -Path (Split-Path -Parent $reportPath) -Force | Out-Null
 $reportJson = $report | ConvertTo-Json
 [System.IO.File]::WriteAllText($reportPath, $reportJson + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
