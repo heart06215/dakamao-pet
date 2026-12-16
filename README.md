@@ -4,7 +4,7 @@
 
 当前源码使用 .NET 10 WPF。原生 WPF 命中区、待机调度和清单驱动的播放器负责桌宠交互。
 
-![预览](picture/Screenshot%202026-09-29%20103116.jpg)
+![预览](picture/preview.png)
 
 ## 功能
 
