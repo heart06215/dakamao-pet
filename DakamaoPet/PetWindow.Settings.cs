@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -27,6 +28,7 @@ public partial class PetWindow
     private static readonly Brush PanelBackground = new SolidColorBrush(Color.FromRgb(250, 246, 245)); // 银白暖毛色 #FAF6F5
     private static readonly Brush PanelBorder = new SolidColorBrush(Color.FromRgb(101, 154, 228));     // 晴空蓝眼睛/发带 #659AE4
     private static readonly Brush PanelInk = new SolidColorBrush(Color.FromRgb(90, 62, 57));           // 暖棕描线 #5A3E39
+    private static readonly Brush PanelNoticeInk = new SolidColorBrush(Color.FromRgb(185, 28, 28));
     private static readonly Brush PanelInputBackground = new SolidColorBrush(Color.FromRgb(240, 233, 232));
     private static readonly Brush PanelSoftBorder = new SolidColorBrush(Color.FromRgb(196, 184, 186)); // 阴影毛色 #C4B8BA
     private static string DesktopSettingsPath => Path.Combine(App.DataDirectory,"desktop-settings.json");
@@ -193,7 +195,14 @@ public partial class PetWindow
         if (_declarationPage != null) { _declarationPage.Activate(); return; }
         var panel=new StackPanel();
         panel.Children.Add(PageText("项目声明",true));
-        panel.Children.Add(PageText("该项目为公益项目，不应该以任何形式付款购买"));
+        var purchaseNotice = PageText("该项目为公益项目，");
+        purchaseNotice.Inlines.Add(new Run("不应该以任何形式被购买")
+        {
+            FontWeight = FontWeights.Bold,
+            Foreground = PanelNoticeInk
+        });
+        purchaseNotice.Inlines.Add(new Run("。"));
+        panel.Children.Add(purchaseNotice);
         panel.Children.Add(PageText("该项目形象是基于鸣潮二创形象大卡猫的再次创作"));
         panel.Children.Add(PageText("GitHub 地址"));
         panel.Children.Add(new TextBox

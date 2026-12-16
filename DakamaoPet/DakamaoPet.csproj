@@ -13,6 +13,7 @@
     <ApplicationIcon>Assets\Dakamao.ico</ApplicationIcon>
     <!-- 只保留英文框架资源，减小自包含发布体积；界面文本由项目自带中文。 -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DefineConstants Condition="'$(EnableWebP)' != 'false'">$(DefineConstants);ENABLE_WEBP</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,7 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp" Version="3.116.1" Condition="'$(EnableWebP)' != 'false'" />
     <InternalsVisibleTo Include="FeatureCheck" />
   </ItemGroup>
 

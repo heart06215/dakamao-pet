@@ -126,6 +126,13 @@ namespace DakamaoPet
                 CloseDesktopSettings();
             };
 
+            AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler((_, e) =>
+            {
+                if (_petReady && e.OriginalSource is DependencyObject source &&
+                    PresentationSource.FromDependencyObject(source) == PresentationSource.FromVisual(this))
+                    RecordPetClick();
+            }), true);
+
             AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, e) =>
             {
                 // Popup controls have their own presentation source. Let the
@@ -180,9 +187,11 @@ namespace DakamaoPet
             var idle = _fluidSequences["default_breathe/Single"];
             var (frames, _) = ResolveSequenceAssets("default_breathe/Single", idle);
             var first = await Task.Run(() => DecodeFrame(frames[0]));
+            _idleNeutralFrame = first;
             ConfigureTouchSplit(first);
             CacheDecodedFrame("default_breathe/Single", AcquireFrameCache("default_breathe/Single", idle.Count, false), 0, first);
             _petReady = true;
+            RecordPetClick();
             PresentFirstFrame(first);
             DisplayNormal();
             StartIdleEvents();
@@ -569,6 +578,7 @@ namespace DakamaoPet
 
         private void SelectRingAction(string key)
         {
+            RecordPetClick();
             ActionRing.IsOpen = false;
             if (key == "__settings") { ShowSettingsPage(); return; }
             if (key == "__notice") { ShowDeclarationPage(); return; }

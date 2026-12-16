@@ -15,7 +15,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+#if ENABLE_WEBP
 using SkiaSharp;
+#endif
 
 namespace DakamaoPet;
 
@@ -155,6 +157,7 @@ public partial class PetWindow
 
     private void DisplayAnimation(PetAnimation animation, Action? after = null, FluidTimeline? timeline = null)
     {
+        _showingIdlePout = false;
         var key = animation.Name + "/" + animation.Phase;
         StartFluidPlayback(animation, _fluidSequences[key], after, timeline);
     }
@@ -239,6 +242,7 @@ public partial class PetWindow
         stream.Position = 0;
         if (header[..4].SequenceEqual("RIFF"u8) && header[8..].SequenceEqual("WEBP"u8))
         {
+#if ENABLE_WEBP
             using var input = new SKManagedStream(stream, false);
             using var codec = SKCodec.Create(input) ?? throw new InvalidDataException("WebP 解码器无法识别动画帧");
             var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
@@ -246,6 +250,9 @@ public partial class PetWindow
             if (codec.GetPixels(info, decoded.GetPixels()) != SKCodecResult.Success)
                 throw new InvalidDataException("WebP 动画帧解码失败");
             return CreateDisplayBitmap(decoded.GetPixelSpan(), info.Width, info.Height, decoded.RowBytes);
+#else
+            throw new InvalidDataException("此发布版本只包含 PNG 动画解码支持");
+#endif
         }
 
         var source = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];

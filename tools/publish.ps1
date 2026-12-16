@@ -93,6 +93,7 @@ if ($PreparedPack) {
     Write-Host ("唯一内容 {0} / {1} 个文件，节省 {2:N1} MB（单包 PetMod.pak：{3:N1} MB）" -f `
         $dedupReport.unique_files, $dedupReport.files, ($dedupReport.saved_bytes / 1MB), ($dedupReport.pak_bytes / 1MB))
     $publishArgs += ('-p:DedupPackPath=' + $pak)
+    if ($WebP -eq 'off') { $publishArgs += '-p:EnableWebP=false' }
 }
 
 $appendPack = !$Folder -and !$SkipDedup

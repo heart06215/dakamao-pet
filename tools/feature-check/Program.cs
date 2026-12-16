@@ -69,8 +69,15 @@ internal static class Program
                 Call(window,"ShowDeclarationPage");
                 var declaration=(Window)Field(window,"_declarationPage")!;
                 var declarationPanel=(StackPanel)((ScrollViewer)declaration.Content).Content;
-                var text=string.Join("\n",declarationPanel.Children.OfType<TextBlock>().Select(t=>t.Text));
-                Assert(text.Contains("不应该以任何形式付款购买") && text.Contains("鸣潮二创形象大卡猫") && text.Contains("已获得上游形象作者授权") && text.Contains("space.bilibili.com/350988058"),"declaration_scope_and_required_text",report);
+                var text = string.Join("\n", declarationPanel.Children.OfType<TextBlock>()
+                    .Select(block => new System.Windows.Documents.TextRange(block.ContentStart, block.ContentEnd).Text));
+                const string purchaseWarning = "不应该以任何形式被购买";
+                Assert(text.Contains(purchaseWarning) && text.Contains("鸣潮二创形象大卡猫") && text.Contains("已获得上游形象作者授权") && text.Contains("space.bilibili.com/350988058"),"declaration_scope_and_required_text",report);
+                var warning = declarationPanel.Children.OfType<TextBlock>()
+                    .SelectMany(block => block.Inlines.OfType<System.Windows.Documents.Run>())
+                    .Single(run => run.Text == purchaseWarning);
+                Assert(warning.FontWeight == FontWeights.Bold && warning.Foreground is SolidColorBrush brush
+                    && brush.Color == Color.FromRgb(185, 28, 28), "declaration_purchase_warning_bold_and_red", report);
                 Assert(declarationPanel.Children.OfType<TextBox>().Single().Text.StartsWith("https://github.com/"),"github_placeholder_present",report);
                 declaration.Close();
                 Call(window,"StopIdleEvents");

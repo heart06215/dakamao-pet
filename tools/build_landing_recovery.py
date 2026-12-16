@@ -2,6 +2,7 @@
 """Rebuild only the falling, squash and recovery transition from the existing art."""
 
 import argparse
+from itertools import accumulate
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,6 +24,10 @@ BASE = ROOT / 'tools/base_frames/common/fall_single'
 DRAWINGS = ROOT / 'tools/keyframes/picture_style'
 IDLE = FLUID / 'default/breathe_b/frame_0001.png'
 STEP_MS = 16
+PRONE_START_MS = 416
+PRONE_END_MS = 544
+APPROACH_DURATION_MS = 300
+PRONE_HOLD_MS = 800
 BOUNDARY = [(0, 0), (511, 0), (511, 511), (0, 511), (256, 0), (511, 256), (256, 511), (0, 256)]
 
 # Horn tip and root, left and right eye, mouth, ear tips, ribbon ends,
@@ -30,8 +35,8 @@ BOUNDARY = [(0, 0), (511, 0), (511, 511), (0, 511), (256, 0), (511, 256), (256, 
 POSES = (
     (0, 'falling', [(261, 58), (264, 140), (224, 194), (287, 205), (250, 216), (199, 80), (369, 114), (155, 133), (379, 176), (135, 212), (368, 233), (181, 245), (313, 269), (308, 348), (294, 374), (321, 410), (264, 424)]),
     (240, 'fall_impact_front', [(253, 185), (253, 280), (218, 343), (293, 345), (253, 365), (157, 220), (360, 222), (129, 284), (388, 288), (125, 386), (393, 385), (190, 478), (319, 478), (355, 436), (408, 300), (454, 382), (407, 399)]),
-    (416, 1, [(226, 319), (242, 400), (208, 454), (282, 454), (240, 470), (146, 340), (364, 340), (118, 400), (383, 397), (126, 444), (369, 445), (109, 475), (378, 477), (416, 446), (352, 210), (430, 292), (333, 295)]),
-    (544, 1, [(226, 319), (242, 400), (208, 454), (282, 454), (240, 470), (146, 340), (364, 340), (118, 400), (383, 397), (126, 444), (369, 445), (109, 475), (378, 477), (416, 446), (352, 210), (430, 292), (333, 295)]),
+    (PRONE_START_MS, 1, [(226, 319), (242, 400), (208, 454), (282, 454), (240, 470), (146, 340), (364, 340), (118, 400), (383, 397), (126, 444), (369, 445), (109, 475), (378, 477), (416, 446), (352, 210), (430, 292), (333, 295)]),
+    (PRONE_END_MS, 1, [(226, 319), (242, 400), (208, 454), (282, 454), (240, 470), (146, 340), (364, 340), (118, 400), (383, 397), (126, 444), (369, 445), (109, 475), (378, 477), (416, 446), (352, 210), (430, 292), (333, 295)]),
     (704, 'fall_recover', [(185, 270), (203, 361), (171, 416), (246, 416), (204, 434), (112, 289), (322, 286), (90, 361), (350, 362), (77, 433), (336, 432), (128, 470), (273, 473), (407, 457), (374, 237), (438, 321), (359, 322)]),
     (864, 5, [(161, 236), (171, 328), (141, 390), (204, 390), (165, 410), (111, 280), (289, 289), (78, 339), (307, 359), (88, 434), (291, 445), (111, 477), (221, 482), (386, 470), (379, 273), (441, 350), (352, 353)]),
     (1008, 7, [(159, 233), (167, 320), (136, 373), (196, 374), (162, 395), (107, 271), (276, 275), (75, 328), (298, 340), (87, 419), (304, 414), (114, 474), (194, 480), (357, 475), (370, 311), (433, 392), (352, 377)]),
@@ -156,7 +161,25 @@ def build(destination):
                                 target, fraction, segment)
         image.save(destination / f'frame_{i:04}.png', compress_level=3)
     refine_side_contours(destination)
-    return len(timestamps), int(timestamps[-1])
+    return len(timestamps)
+
+
+def landing_frame_durations(frame_count):
+    # Keep the recovery timing from the 10%-longer clip.
+    before_prone = PRONE_START_MS // STEP_MS
+    prone = (PRONE_END_MS - PRONE_START_MS) // STEP_MS + 1
+    recovery = frame_count - before_prone - prone
+    moving_frames = [STEP_MS] * before_prone + [14] * recovery
+    moving_duration = sum(moving_frames)
+    clip_duration = round((moving_duration + PRONE_HOLD_MS) * 1.1)
+    scale = (clip_duration - PRONE_HOLD_MS) / moving_duration
+    timestamps = [0, *(round(time * scale) for time in accumulate(moving_frames))]
+    durations = [second - first for first, second in zip(timestamps, timestamps[1:])]
+    approach_timestamps = [round(index * APPROACH_DURATION_MS / before_prone) for index in range(before_prone + 1)]
+    approach = [second - first for first, second in zip(approach_timestamps, approach_timestamps[1:])]
+    hold_per_frame, remainder = divmod(PRONE_HOLD_MS, prone)
+    hold = [hold_per_frame + int(index < remainder) for index in range(prone)]
+    return approach + hold + durations[before_prone:]
 
 
 def update_manifest(manifest):
@@ -165,14 +188,15 @@ def update_manifest(manifest):
     destination.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as staging:
         rendered = Path(staging)
-        count, duration = build(rendered)
+        count = build(rendered)
         for frame in rendered.glob('frame_*.png'):
             frame.replace(destination / frame.name)
         for obsolete in destination.glob('frame_*.png'):
             if int(obsolete.stem.split('_')[-1]) > count:
                 obsolete.unlink()
-    stage.update(count=count, frame_ms=STEP_MS, duration_ms=duration)
-    return count, duration
+    durations = landing_frame_durations(count)
+    stage.update(count=count, frame_ms=STEP_MS, duration_ms=sum(durations), frame_durations=durations)
+    return count, stage['duration_ms']
 
 
 def main():
@@ -180,7 +204,8 @@ def main():
     parser.add_argument('--preview-dir', type=Path, help='Render to a separate review folder')
     args = parser.parse_args()
     if args.preview_dir:
-        count, duration = build(args.preview_dir)
+        count = build(args.preview_dir)
+        duration = sum(landing_frame_durations(count))
     else:
         manifest_path = FLUID / 'manifest.json'
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
